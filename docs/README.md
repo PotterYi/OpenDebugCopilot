@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.33 |
+| 文档版本 | v1.34 |
 | 更新日期 | 2026-11-18 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -32,7 +32,7 @@
 | 12 | [12-M2验收清单.md](./12-M2验收清单.md) | 自动化验收结果、真实鼠标手工步骤与正向判据、已知限制、验收记录 | 70 |
 | 13 | [13-M2打包评估.md](./13-M2打包评估.md) | M2 打包结论、electron-builder 草案、体积/网络风险、M3 落地步骤 | 81 |
 | 14 | [14-RuoYi靶场部署.md](./14-RuoYi靶场部署.md) | 本地 RuoYi 靶场：选型、Docker/MySQL/Redis、前后端启动、DebugCopilot 配置、验证结果与注意事项 | 219 |
-| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱 P0：模型、静态索引范围、缓存、诊断工具、Agent 更新、UI 入口、验证与限制 | 157 |
+| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱 P0/P1：模型、静态索引、缓存、方法级链路、堆栈反查、前端 wrapper、工具/UI、验证与限制 | 164 |
 
 ## 2. 按问题找文档
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.34 | 2026-11-23 | 代码图谱 P1：方法签名/重载/继承/`super` 解析、日志 Java 堆栈帧反查（`trace_symbol({stack})`）、前端函数节点与 页面方法→wrapper→request 调用链；修复内嵌 `WebContentsView` 遮挡图谱弹窗（弹窗打开时隐藏浏览器视图）；RuoYi 图谱 3122 节点 / 5459 边、833 个前端函数、671 条函数调用边，堆栈两帧按行命中；全量 354 个测试通过。详见 15 |
 | v1.33 | 2026-11-23 | 代码图谱 P0：新增 `src/graph/` 静态索引（Spring MVC、接口实现、MyBatis XML、前端 fetch/axios/request）、`configs/code-graph/` 缓存、首次诊断自动建图、`find_endpoints`/`trace_symbol`/`find_sql` 工具、Electron“图谱”菜单与查看器、Agent 证据校验更新；RuoYi 实测 2251 节点 / 3738 边、示例链路直达 `sys_user`。详见 15 |
 | v1.32 | 2026-11-18 | 跨栈证据扩展：`inspect_build_model` 支持 Gradle/前端 package-lock/node_modules 过期判定与 root=frontend；`runtime_facts` 增加 environment（Linux only）；源码读取增加 UTF-8 失败后的 GBK 回退；3 个新增测试，全量 435 个测试通过 |
 | v1.31 | 2026-11-18 | 运行时事实禁读前缀：默认拒绝凭据/许可证/内网类键，`workspace.runtimeFacts.denyPrefixes` 可追加；命中返回 `denied:true`、不返回值/指纹，sampleKeys/groups/通配/diff 均过滤；选择器不可绕过；全量 432 个测试通过 |

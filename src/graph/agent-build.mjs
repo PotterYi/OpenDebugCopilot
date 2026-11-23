@@ -34,7 +34,7 @@ const UPSERT_SPEC = {
           type: 'object',
           properties: {
             id: { type: 'string' },
-            kind: { enum: ['endpoint', 'class', 'method', 'sql', 'table', 'file', 'api-call'] },
+            kind: { enum: ['endpoint', 'class', 'method', 'sql', 'table', 'file', 'function', 'api-call'] },
             name: { type: 'string' },
             file: { type: 'string' },
             line: { type: 'integer', minimum: 1 },

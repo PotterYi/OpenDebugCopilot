@@ -152,6 +152,15 @@ test('exposes graph tools only when a graph is available and returns compact cha
   const sql = await tools.tools.find_sql({ table: 'sys_user' });
   assert.equal(sql.count, 1);
 
+  const controller = built.graph.nodes.find((node) => node.kind === 'method' && node.name.includes('UserController#list'));
+  const stackResult = await tools.tools.trace_symbol({
+    stack: `java.lang.IllegalStateException: boom
+	at com.demo.UserController.list(UserController.java:${controller.line})`,
+  });
+  assert.equal(stackResult.matched, 1);
+  assert.equal(stackResult.frames[0].matchReason, 'stack-line');
+  assert.ok(stackResult.frames[0].forward.some((item) => item.node.kind === 'sql'));
+
   const empty = await tools.tools.trace_symbol({});
   assert.equal(empty.error, true);
   assert.equal(empty.code, 'GRAPH_QUERY_REQUIRED');

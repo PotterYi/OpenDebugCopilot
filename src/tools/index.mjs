@@ -369,7 +369,7 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
           },
         }, {
           name: 'trace_symbol',
-          description: 'Trace a Java class/method, endpoint or SQL symbol in the code graph. Returns forward calls to Service/Mapper/SQL/tables and backward callers/frontend call sites, each with file:line, confidence and reason. Supply one of className+method, file+symbol, or symbol.',
+          description: 'Trace a Java class/method, endpoint, frontend function or SQL symbol in the code graph. Returns forward calls to Service/Mapper/SQL/tables, backward callers/frontend call sites and wrapper functions, each with file:line, confidence and reason. Supply stack to map Java stack frames, or one of className+method(+line), file+symbol, or symbol.',
           input_schema: {
             type: 'object',
             properties: {
@@ -377,6 +377,8 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
               symbol: { type: 'string' },
               className: { type: 'string' },
               method: { type: 'string' },
+              line: { type: 'integer', minimum: 1 },
+              stack: { type: 'string' },
               limit: { type: 'integer', minimum: 1, maximum: 20 },
             },
             additionalProperties: false,
@@ -1144,8 +1146,8 @@ export function createTools({
           }, args),
 
           trace_symbol: (args = {}) => safe('trace_symbol', async () => {
-            if (!args.file && !args.symbol && !args.className && !args.method) {
-              throw new AppError('GRAPH_QUERY_REQUIRED', 'trace_symbol requires file, symbol, className or method', {
+            if (!args.file && !args.symbol && !args.className && !args.method && !args.stack) {
+              throw new AppError('GRAPH_QUERY_REQUIRED', 'trace_symbol requires stack, file, symbol, className or method', {
                 exitCode: 2,
                 details: { reason: 'empty-query' },
               });
@@ -1155,6 +1157,8 @@ export function createTools({
               symbol: args.symbol,
               className: args.className,
               method: args.method,
+              line: args.line,
+              stack: args.stack,
               limit: args.limit,
             });
             return spill('trace_symbol', result);

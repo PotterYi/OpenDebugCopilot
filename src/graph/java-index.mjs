@@ -341,6 +341,138 @@ const LOCAL_RE = /\b([A-Z][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+([a-z_$][\w$]*)\
 const NEW_RE = /\bnew\s+([A-Z][\w$]*)\s*\(/g;
 const CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
 
+const NUMERIC_TYPES = new Set(['byte', 'short', 'int', 'long', 'float', 'double', 'Byte', 'Short', 'Integer', 'Long', 'Float', 'Double', 'BigDecimal', 'BigInteger', 'Number']);
+
+function splitTopLevelArgs(text) {
+  const out = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (quote) {
+      if (c.charCodeAt(0) === 92) i += 1;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') {
+      quote = c;
+      continue;
+    }
+    if (c === '(' || c === '[' || c === '{' || c === '<') depth += 1;
+    else if (c === ')' || c === ']' || c === '}' || c === '>') depth = Math.max(0, depth - 1);
+    else if (c === ',' && depth === 0) {
+      out.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function matchingParen(structural, openIndex) {
+  let depth = 0;
+  for (let i = openIndex; i < structural.length; i += 1) {
+    if (structural[i] === '(') depth += 1;
+    else if (structural[i] === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function inferArgType(arg, vars) {
+  const text = String(arg ?? '').trim();
+  if (!text) return null;
+  if (text === 'null') return 'null';
+  if ((text.startsWith('"') && text.endsWith('"'))
+    || (text.startsWith("'") && text.endsWith("'"))
+    || (text.startsWith('`') && text.endsWith('`'))) return 'String';
+  if (/^(?:true|false)$/.test(text)) return 'boolean';
+  if (/^-?\d+[lL]?$/.test(text)) return 'int';
+  if (/^-?\d+\.\d+(?:[eE][+-]?\d+)?[fFdD]?$/.test(text)) return 'double';
+  const cast = /^\(\s*([A-Za-z_$][\w$.]*)\s*\)/.exec(text);
+  if (cast) return cast[1].split('.').pop();
+  const created = /^new\s+([A-Za-z_$][\w$]*)\s*\(/.exec(text);
+  if (created) return created[1];
+  if (/^[A-Za-z_$][\w$]*$/.test(text)) {
+    const type = vars.get(text);
+    if (type) return type;
+  }
+  return null;
+}
+
+function extractCallSites(cleanBody, structuralBody, { bodyStart, starts, fields, locals }) {
+  const vars = new Map([...fields, ...locals]);
+  const calls = [];
+  const re = /\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  let match;
+  while ((match = re.exec(cleanBody)) !== null) {
+    const receiver = match[1];
+    const name = match[2];
+    if (CONTROL_KEYWORDS.has(name)) continue;
+    const open = match.index + match[0].length - 1;
+    const close = matchingParen(structuralBody, open);
+    if (close === -1) continue;
+    const argsText = cleanBody.slice(open + 1, close);
+    const args = splitTopLevelArgs(argsText);
+    calls.push({
+      receiver,
+      name,
+      argCount: args.length,
+      argTypes: args.map((arg) => inferArgType(arg, vars)),
+      line: lineAt(starts, bodyStart + match.index),
+    });
+  }
+  return calls;
+}
+
+function methodArity(method) {
+  const params = method.params ?? [];
+  const varargs = params.some((param) => /\.\.\.$/.test(String(param.rawType ?? param.type ?? '')));
+  const fixed = varargs ? params.length - 1 : params.length;
+  return { min: fixed, max: varargs ? Number.POSITIVE_INFINITY : params.length, varargs };
+}
+
+function scoreOverload(method, argTypes) {
+  const params = method.params ?? [];
+  const arity = methodArity(method);
+  if (argTypes.length < arity.min || argTypes.length > arity.max) return -1;
+  let score = 0;
+  for (let i = 0; i < argTypes.length; i += 1) {
+    const param = params[Math.min(i, params.length - 1)];
+    const paramType = String(param?.type ?? '').replace(/\.\.\.$/, '');
+    const argType = argTypes[i];
+    if (!argType || argType === 'null') continue;
+    if (argType === paramType) score += 4;
+    else if (NUMERIC_TYPES.has(argType) && NUMERIC_TYPES.has(paramType)) score += 2;
+    else if (paramType === 'Object' || paramType === '?') score += 1;
+  }
+  return score;
+}
+
+function findMethodsInHierarchy(cls, name, classByFqcn) {
+  const out = [];
+  const seen = new Set();
+  const queue = [cls];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || seen.has(current.fqcn)) continue;
+    seen.add(current.fqcn);
+    for (const method of current.methods ?? []) {
+      if (method.name === name) out.push(method);
+    }
+    for (const type of [...(current.extendsTypes ?? []), ...(current.implementsTypes ?? [])]) {
+      const parent = classByFqcn.get(type)
+        ?? [...classByFqcn.values()].find((item) => item.simpleName === type);
+      if (parent) queue.push(parent);
+    }
+  }
+  return out;
+}
+
 function parseJavaFile(text, relativeFile) {
   const clean = maskJava(text, { maskStrings: false });
   const structural = maskJava(text, { maskStrings: true });
@@ -364,6 +496,7 @@ function parseJavaFile(text, relativeFile) {
     const header = match[4] ?? '';
     const implementsMatch = /\bimplements\s+([^{]+)/i.exec(header);
     const extendsMatch = /\bextends\s+([^{]+)/i.exec(header);
+    const extendsTypes = extendsMatch ? typeList(extendsMatch[1]) : [];
     const implementsTypes = [
       ...(implementsMatch ? typeList(implementsMatch[1]) : []),
       ...(kind === 'interface' && extendsMatch ? typeList(extendsMatch[1]) : []),
@@ -374,6 +507,7 @@ function parseJavaFile(text, relativeFile) {
       annotations,
       annotationNames: annotations.map((item) => item.name.split('.').pop()),
       implementsTypes,
+      extendsTypes,
       open,
       close,
       line: lineAt(starts, match.index),
@@ -432,6 +566,7 @@ function parseJavaFile(text, relativeFile) {
         annotations,
         annotationNames: annotations.map((item) => item.name.split('.').pop()),
         params,
+        returnType: parseTypeName(match[3] ?? '').simple || null,
         modifiers,
         open: methodOpen,
         close: methodClose,
@@ -456,6 +591,7 @@ function parseJavaFile(text, relativeFile) {
         annotations,
         annotationNames: annotations.map((item) => item.name.split('.').pop()),
         params: parseParams(match[5] ?? ''),
+        returnType: parseTypeName(match[3] ?? '').simple || null,
         modifiers: (match[2] ?? '').trim(),
         open: -1,
         close: -1,
@@ -501,6 +637,19 @@ function parseJavaFile(text, relativeFile) {
         const entry = { name: null, type: local[1] };
         method.locals.push(entry);
         cls.locals.push(entry);
+      }
+      if (!method.abstract) {
+        const structuralBody = cls.structural.slice(method.bodyStart, method.close);
+        const fieldMap = new Map(cls.fields.filter((field) => field.name && field.type).map((field) => [field.name, field.type]));
+        const localMap = new Map(method.locals.filter((item) => item.name && item.type).map((item) => [item.name, item.type]));
+        method.calls = extractCallSites(body, structuralBody, {
+          bodyStart: method.bodyStart,
+          starts: cls.starts,
+          fields: fieldMap,
+          locals: localMap,
+        });
+      } else {
+        method.calls = [];
       }
     }
     // Large buffers are only needed while parsing this file; drop them before
@@ -656,6 +805,7 @@ export async function indexJava({
       if (!cls.selected) continue;
       for (const field of cls.fields) if (field.type) referenced.add(field.type);
       for (const local of cls.locals) if (local.type) referenced.add(local.type);
+      for (const type of [...(cls.extendsTypes ?? []), ...(cls.implementsTypes ?? [])]) referenced.add(type);
     }
     for (const name of referenced) {
       if (addSelected(name)) changed = true;
@@ -745,6 +895,11 @@ export async function indexJava({
           className: cls.simpleName,
           fqcn: cls.fqcn,
           params: method.params.length,
+          paramTypes: method.params.map((param) => param.type).filter(Boolean),
+          signature: `${method.name}(${method.params.map((param) => param.type ?? '?').join(', ')})`,
+          returnType: method.returnType ?? null,
+          startLine: method.line,
+          endLine: method.close > 0 ? lineAt(cls.starts, method.close) : method.line,
           http: mappingOf(method.annotations).flatMap((item) => item.http),
         },
       });
@@ -802,50 +957,59 @@ export async function indexJava({
         }
       }
 
-      // Typed calls inside this method.
-      const classFields = new Map(cls.fields.filter((field) => field.name && field.type).map((field) => [field.name, field.type]));
-      const classLocals = new Map((method.locals ?? []).filter((local) => local.name && local.type).map((local) => [local.name, local.type]));
-      const body = method.body ?? '';
-      const callMatches = [];
-      CALL_RE.lastIndex = 0;
-      let call;
-      while ((call = CALL_RE.exec(body)) !== null) {
-        callMatches.push({ receiver: call[1], name: call[2], index: call.index });
-      }
-      for (const hit of callMatches) {
-        if (hit.receiver === 'this') {
-          const targetMethod = cls.methods.find((item) => item.name === hit.name && item !== method);
-          if (targetMethod) {
-            addEdge({
-              from: id,
-              to: methodNodeId(cls.fqcn, targetMethod.name, targetMethod.line),
-              kind: 'calls',
-              confidence: 'high',
-              reason: 'this-call',
-              file: cls.file,
-              line: lineAt(cls.starts, method.bodyStart + hit.index),
-            });
-          }
-          continue;
+      // Typed calls inside this method. Arguments are resolved against the
+      // method signature first; ambiguous overloads stay at class level.
+      const receiverType = (receiver) => {
+        if (receiver === 'this') return cls;
+        if (receiver === 'super') {
+          const parent = (cls.extendsTypes ?? []).map((type) => resolveClass(type)).find(Boolean);
+          return parent ?? null;
         }
-        if (COMMON_STATIC_RECEIVERS.has(hit.receiver)) continue;
-        const type = classFields.get(hit.receiver) ?? classLocals.get(hit.receiver) ?? (classByFqcn.has(hit.receiver) ? hit.receiver : null);
-        if (!type) continue;
-        const target = resolveClass(type);
+        const fieldType = cls.fields.find((field) => field.name === receiver)?.type;
+        const localType = (method.locals ?? []).find((local) => local.name === receiver)?.type;
+        const type = fieldType ?? localType;
+        if (type) return resolveClass(type);
+        if (COMMON_STATIC_RECEIVERS.has(receiver)) return null;
+        return resolveClass(receiver);
+      };
+      for (const hit of method.calls ?? []) {
+        const line = hit.line;
+        const target = receiverType(hit.receiver);
         if (!target || !target.selected) continue;
-        const candidates = target.methods.filter((item) => item.name === hit.name);
-        const line = lineAt(cls.starts, method.bodyStart + hit.index);
-        if (candidates.length === 1) {
+        const candidates = findMethodsInHierarchy(target, hit.name, classByFqcn)
+          .filter((item) => item.name !== target.simpleName);
+        if (candidates.length === 0) continue;
+        const scored = candidates
+          .map((candidate) => ({ candidate, score: scoreOverload(candidate, hit.argTypes ?? []) }))
+          .filter((item) => item.score >= 0)
+          .sort((a, b) => b.score - a.score);
+        if (scored.length === 1) {
           addEdge({
             from: id,
-            to: methodNodeId(target.fqcn, candidates[0].name, candidates[0].line),
+            to: methodNodeId(target.fqcn, scored[0].candidate.name, scored[0].candidate.line),
             kind: 'calls',
             confidence: 'high',
-            reason: 'typed-call',
+            reason: hit.receiver === 'this' ? 'this-call' : hit.receiver === 'super' ? 'super-call' : 'typed-call',
             file: cls.file,
             line,
+            meta: { args: hit.argCount },
           });
-        } else if (candidates.length > 1) {
+          continue;
+        }
+        if (scored.length > 1 && scored[0].score > scored[1].score) {
+          addEdge({
+            from: id,
+            to: methodNodeId(target.fqcn, scored[0].candidate.name, scored[0].candidate.line),
+            kind: 'calls',
+            confidence: 'high',
+            reason: 'overload-type-match',
+            file: cls.file,
+            line,
+            meta: { args: hit.argCount, score: scored[0].score },
+          });
+          continue;
+        }
+        if (candidates.length > 0) {
           addEdge({
             from: id,
             to: classNodeId(target.fqcn),
@@ -854,6 +1018,10 @@ export async function indexJava({
             reason: 'overload-ambiguous',
             file: cls.file,
             line,
+            meta: {
+              args: hit.argCount,
+              candidates: candidates.slice(0, 6).map((item) => `${item.name}(${item.params.map((param) => param.type ?? '?').join(',')})`),
+            },
           });
         }
       }
@@ -869,9 +1037,12 @@ export async function indexJava({
       if (!iface || !iface.selected || iface === cls) continue;
       for (const ifaceMethod of iface.methods) {
         if (ifaceMethod.name === iface.simpleName) continue;
-        const impls = cls.methods.filter((method) => method.name === ifaceMethod.name
+        const ifaceTypes = (ifaceMethod.params ?? []).map((param) => param.type ?? '?').join(',');
+        const arityMatches = cls.methods.filter((method) => method.name === ifaceMethod.name
           && method.name !== cls.simpleName
           && (method.params?.length ?? 0) === (ifaceMethod.params?.length ?? 0));
+        const exactMatches = arityMatches.filter((method) => (method.params ?? []).map((param) => param.type ?? '?').join(',') === ifaceTypes);
+        const impls = exactMatches.length > 0 ? exactMatches : arityMatches;
         for (const impl of impls) {
           addEdge({
             from: methodNodeId(iface.fqcn, ifaceMethod.name, ifaceMethod.line),

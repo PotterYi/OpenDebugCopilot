@@ -5,7 +5,7 @@ import path from 'node:path';
 import { indexJava } from '../../src/graph/java-index.mjs';
 import { indexWeb } from '../../src/graph/web-index.mjs';
 import { assembleGraph } from '../../src/graph/schema.mjs';
-import { findEndpoints } from '../../src/graph/query.mjs';
+import { findEndpoints, traceSymbol } from '../../src/graph/query.mjs';
 import { tempDir } from './tmp.mjs';
 
 const TMP = tempDir('graph-web-test');
@@ -100,4 +100,71 @@ public class C { @PostMapping("/y") public Object y() { return null; } }
   const java = await indexJava({ backendRoot: backend });
   const web = await indexWeb({ frontendRoot: frontend, backendGraph: { nodes: java.nodes, edges: java.edges } });
   assert.equal(web.stats.matchedCalls, 0);
+});
+
+test('links component methods to imported wrapper functions and request calls', async (t) => {
+  const backend = path.join(TMP, 'p1-backend');
+  const frontend = path.join(TMP, 'p1-frontend');
+  await mkdir(backend, { recursive: true });
+  await mkdir(frontend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/UserController.java', `package com.demo;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/system/user")
+public class UserController {
+    @GetMapping("/list") public Object list() { return null; }
+}
+`);
+  await write(frontend, 'src/api/user.js', `import request from '@/utils/request'
+export function listUser(query) {
+  return request({ url: '/system/user/list', method: 'get', params: query })
+}
+`);
+  await write(frontend, 'src/views/User.vue', `<template><div /></template>
+<script>
+import { listUser } from '@/api/user'
+export default {
+  methods: {
+    load() {
+      return listUser({})
+    },
+    refresh() {
+      return this.load()
+    }
+  }
+}
+</script>
+`);
+  const java = await indexJava({ backendRoot: backend });
+  const web = await indexWeb({ frontendRoot: frontend, backendGraph: { nodes: java.nodes, edges: java.edges } });
+  assert.ok(web.stats.functions >= 3, JSON.stringify(web.stats));
+  assert.ok(web.stats.functionCalls >= 2, JSON.stringify(web.stats));
+
+  const graph = assembleGraph([...java.nodes, ...web.nodes], [...java.edges, ...web.edges], {
+    roots: { backendRoot: backend, frontendRoot: frontend },
+  });
+  const listUser = graph.nodes.find((node) => node.kind === 'function' && node.name.endsWith('api/user.js#listUser'));
+  const load = graph.nodes.find((node) => node.kind === 'function' && node.name.endsWith('User.vue#load'));
+  const refresh = graph.nodes.find((node) => node.kind === 'function' && node.name.endsWith('User.vue#refresh'));
+  assert.ok(listUser && load && refresh);
+  assert.ok(graph.edges.some((edge) => edge.from === load.id && edge.to === listUser.id && edge.kind === 'calls'));
+  assert.ok(graph.edges.some((edge) => edge.from === refresh.id && edge.to === load.id && edge.reason === 'this-call'));
+  assert.ok(graph.edges.some((edge) => edge.from === listUser.id
+    && edge.to.startsWith('api-call:')
+    && edge.reason === 'contains-request'));
+  assert.ok(graph.nodes.some((node) => node.kind === 'function' && node.id === listUser.id));
+
+  const traced = traceSymbol(graph, { symbol: 'load' });
+  assert.equal(traced.found, true);
+  const item = traced.items.find((entry) => entry.node.id === load.id);
+  assert.ok(item);
+  const kinds = item.forward.map((step) => step.node.kind);
+  assert.ok(kinds.includes('function'));
+  assert.ok(kinds.includes('api-call'));
+  assert.ok(kinds.includes('endpoint'));
+  assert.ok(kinds.includes('method'));
+
+  const endpoints = findEndpoints(graph, { method: 'GET', path: '/system/user/list' });
+  assert.ok(endpoints.items[0].frontendCallers.some((caller) => (caller.viaFunctions ?? []).some((fn) => fn.id === listUser.id)));
 });

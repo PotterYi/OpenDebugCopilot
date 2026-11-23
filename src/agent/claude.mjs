@@ -985,6 +985,8 @@ export function buildToolShapes(z) {
       symbol: z.string().optional(),
       className: z.string().optional(),
       method: z.string().optional(),
+      line: z.number().int().min(1).optional(),
+      stack: z.string().optional(),
       limit: z.number().int().min(1).max(20).optional(),
     },
     find_sql: {
@@ -996,7 +998,7 @@ export function buildToolShapes(z) {
     graph_upsert: {
       nodes: z.array(z.object({
         id: z.string(),
-        kind: z.enum(['endpoint', 'class', 'method', 'sql', 'table', 'file', 'api-call']),
+        kind: z.enum(['endpoint', 'class', 'method', 'sql', 'table', 'file', 'function', 'api-call']),
         name: z.string().optional(),
         file: z.string().optional(),
         line: z.number().int().min(1).optional(),

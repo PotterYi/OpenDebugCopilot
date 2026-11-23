@@ -1,7 +1,7 @@
 import { normalizeRoutePath, summarizeGraph } from './schema.mjs';
 
 const CACHE = new WeakMap();
-const CHAIN_EDGE_KINDS = new Set(['handled-by', 'calls', 'implements', 'sql-of', 'reads', 'writes']);
+const CHAIN_EDGE_KINDS = new Set(['handled-by', 'calls', 'implements', 'sql-of', 'reads', 'writes', 'http-calls']);
 
 function escapeRe(text) {
   return String(text ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -69,7 +69,7 @@ function indexOf(graph) {
 function pickMeta(node) {
   const meta = node.meta ?? {};
   const out = {};
-  for (const key of ['stereotype', 'http', 'path', 'controller', 'handler', 'tables', 'namespace', 'statementId', 'statementType', 'method', 'raw', 'language']) {
+  for (const key of ['stereotype', 'http', 'path', 'controller', 'handler', 'tables', 'namespace', 'statementId', 'statementType', 'method', 'raw', 'language', 'signature', 'params', 'exported', 'defaultExport', 'fnKind', 'startLine', 'endLine', 'returnType']) {
     if (meta[key] !== undefined) out[key] = meta[key];
   }
   return Object.keys(out).length > 0 ? out : undefined;
@@ -110,6 +110,14 @@ function endpointShape(index, node) {
     .map((edge) => {
       const caller = index.nodesById.get(edge.from);
       if (!caller) return null;
+      const viaFunctions = (index.incoming.get(caller.id) ?? [])
+        .filter((item) => item.kind === 'calls')
+        .map((item) => {
+          const fn = index.nodesById.get(item.from);
+          return fn ? { id: fn.id, name: fn.name, file: fn.file, line: fn.line, kind: fn.kind } : null;
+        })
+        .filter(Boolean)
+        .slice(0, 5);
       return {
         file: caller.file,
         line: caller.line,
@@ -118,6 +126,7 @@ function endpointShape(index, node) {
         raw: caller.meta?.raw ?? null,
         confidence: edge.confidence,
         reason: edge.reason,
+        ...(viaFunctions.length ? { viaFunctions } : {}),
       };
     })
     .filter(Boolean)
@@ -238,7 +247,7 @@ export function findEndpoints(graph, { method = null, path: rawPath = null, keyw
   return { query: { method: upper, path: queryPath, keyword: keywordText || null }, count: scored.length, items };
 }
 
-function resolveSymbolCandidates(index, { file = null, symbol = null, className = null, method = null } = {}) {
+function resolveSymbolCandidates(index, { file = null, symbol = null, className = null, method = null, line = null } = {}) {
   const candidates = [];
   const add = (node) => {
     if (node && !candidates.some((item) => item.id === node.id)) candidates.push(node);
@@ -254,7 +263,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
     for (const node of suffixMatches) {
       if (symbol && !`${node.name} ${node.id}`.toLowerCase().includes(String(symbol).toLowerCase())) continue;
       if (method && !(node.kind === 'method' && node.name.includes(`#${method}@`))) continue;
-      if (['method', 'class', 'endpoint', 'api-call', 'sql'].includes(node.kind)) add(node);
+      if (['method', 'function', 'class', 'endpoint', 'api-call', 'sql'].includes(node.kind)) add(node);
     }
   }
   if (className) {
@@ -265,7 +274,14 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
     }
     for (const node of index.methodsByName.get(method) ?? []) {
       const parent = node.id.split('#')[0].slice(5);
-      if (parent === className || parent.endsWith(`.${className}`)) add(node);
+      if (parent === className || parent.endsWith(`.${className}`)) {
+        if (line != null) {
+          const start = Number(node.meta?.startLine);
+          const end = Number(node.meta?.endLine);
+          if (!(Number.isFinite(start) && Number.isFinite(end) && line >= start && line <= end)) continue;
+        }
+        add(node);
+      }
     }
   }
   if (method && !className) {
@@ -274,7 +290,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
   if (symbol) {
     const needle = String(symbol).toLowerCase();
     for (const node of index.graph.nodes ?? []) {
-      if (!['method', 'class', 'endpoint', 'sql', 'api-call'].includes(node.kind)) continue;
+      if (!['method', 'function', 'class', 'endpoint', 'sql', 'api-call'].includes(node.kind)) continue;
       if (node.name.toLowerCase().includes(needle) || node.id.toLowerCase().includes(needle)) add(node);
       if (candidates.length >= 40) break;
     }
@@ -282,13 +298,106 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
   return candidates;
 }
 
+const FRAME_RE = /^\s*(?:at\s+)?([A-Za-z_$][\w$.]*[A-Za-z_$])(?:\.([A-Za-z_$<][\w$<>]*))\(([^():]*)(?::(\d+))?\)/;
+
+/** Parse Java stack frames such as `at com.x.Service.method(Service.java:42)`. */
+export function parseJavaStackFrames(stack) {
+  const text = Array.isArray(stack) ? stack.join('\n') : String(stack ?? '');
+  const frames = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = FRAME_RE.exec(line);
+    if (!match) continue;
+    frames.push({
+      raw: line.slice(0, 500),
+      className: match[1],
+      method: match[2],
+      file: match[3] || null,
+      line: match[4] ? Number(match[4]) : null,
+    });
+    if (frames.length >= 60) break;
+  }
+  return frames;
+}
+
+function resolveMethodByFrame(index, frame) {
+  const classes = [];
+  const exact = index.nodesById.get(`java:${frame.className}`);
+  if (exact) classes.push(exact);
+  if (classes.length === 0) {
+    const simple = frame.className.split('.').pop();
+    classes.push(...(index.classesBySimple.get(simple) ?? []));
+  }
+  const methods = [];
+  for (const cls of classes) {
+    if (cls.kind !== 'class') continue;
+    for (const method of index.methodsByName.get(frame.method) ?? []) {
+      if (method.id.startsWith(`${cls.id}#`)) methods.push(method);
+    }
+  }
+  if (methods.length === 0) return { matched: false, reason: 'class-or-method-not-found', classes: classes.map(compactNode) };
+  if (frame.line != null) {
+    const containing = methods.filter((method) => {
+      const start = Number(method.meta?.startLine);
+      const end = Number(method.meta?.endLine);
+      return Number.isFinite(start) && Number.isFinite(end) && frame.line >= start && frame.line <= end;
+    });
+    if (containing.length === 1) return { matched: true, node: containing[0], reason: 'stack-line' };
+    if (containing.length > 1) return { matched: false, reason: 'ambiguous-line', candidates: containing.map(compactNode) };
+  }
+  if (methods.length === 1) return { matched: true, node: methods[0], reason: 'unique-name' };
+  return { matched: false, reason: 'ambiguous-overload', candidates: methods.map(compactNode) };
+}
+
+function stackFrameResult(index, frame, { maxChain = 8 } = {}) {
+  const match = resolveMethodByFrame(index, frame);
+  if (!match.matched) return { ...frame, matched: false, reason: match.reason, ...(match.candidates ? { candidates: match.candidates } : {}) };
+  const node = match.node;
+  const forward = forwardChain(index, node.id, { maxDepth: 6, maxNodes: 20 });
+  const callers = backwardRefs(index, node.id, { maxDepth: 3, maxNodes: 10 });
+  const endpoints = (index.incoming.get(node.id) ?? [])
+    .filter((edge) => edge.kind === 'handled-by')
+    .map((edge) => {
+      const endpoint = index.nodesById.get(edge.from);
+      return endpoint ? compactNode(endpoint) : null;
+    })
+    .filter(Boolean);
+  const tables = forward
+    .filter((item) => item.node.kind === 'table')
+    .map((item) => ({ name: item.node.name, via: item.edge.kind, file: item.node.file ?? item.edge.file ?? null }));
+  return {
+    ...frame,
+    matched: true,
+    matchReason: match.reason,
+    node: compactNode(node),
+    endpoints,
+    callers: callers.map((item) => ({ node: item.node, edge: item.edge })),
+    forward: forward.slice(0, maxChain),
+    tables,
+  };
+}
+
 /**
  * Trace one symbol (method/class/endpoint/SQL) forward to Service/Mapper/SQL
  * and backward to callers/frontend call sites.
  */
-export function traceSymbol(graph, { file = null, symbol = null, className = null, method = null, limit = 8 } = {}) {
+export function traceSymbol(graph, { file = null, symbol = null, className = null, method = null, line = null, stack = null, limit = 8 } = {}) {
   const index = indexOf(graph);
-  const candidates = resolveSymbolCandidates(index, { file, symbol, className, method });
+  if (stack) {
+    const frames = parseJavaStackFrames(stack);
+    const maxFrames = Math.max(1, Math.min(Number(limit) || 20, 40));
+    const mapped = frames.slice(0, maxFrames).map((frame) => stackFrameResult(index, frame));
+    return {
+      found: mapped.some((frame) => frame.matched),
+      query: { stack: true, frameCount: frames.length },
+      count: frames.length,
+      matched: mapped.filter((frame) => frame.matched).length,
+      frames: mapped,
+      ...(frames.length > maxFrames ? { truncated: true } : {}),
+    };
+  }
+  const candidates = resolveSymbolCandidates(index, { file, symbol, className, method, line });
   if (candidates.length === 0) {
     return { found: false, query: { file, symbol, className, method }, count: 0, items: [], hint: '没有匹配的符号；可先用 find_endpoints 或 search_source 定位。' };
   }

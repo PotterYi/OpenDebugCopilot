@@ -1913,6 +1913,18 @@ async function runSmoke(window, host, service) {
             && Boolean(document.getElementById('graph-open'))
             && Boolean(document.getElementById('graph-build-agent'))
             && Boolean(document.getElementById('graph-results')),
+          graphLayering: await (async () => {
+            const status = () => window.dc.invoke('dc:browser', { action: 'status' });
+            const before = Boolean((await status()).visible);
+            document.getElementById('graph-open')?.click();
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            const modalOpen = document.getElementById('graph-modal')?.hidden === false;
+            const hiddenWhileOpen = (await status()).visible === false;
+            document.getElementById('graph-close')?.click();
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            const restored = Boolean((await status()).visible);
+            return { before, modalOpen, hiddenWhileOpen, restored };
+          })(),
           profileBarPresent: Boolean(document.getElementById('profile-select'))
             && Boolean(document.getElementById('profile-save-as')),
           profileModalOpens: (() => {

@@ -994,6 +994,7 @@ button:disabled:hover { filter: grayscale(0.55); }
 .graph-kind-sql { background: rgba(255, 193, 94, 0.2); color: #ffd89a; }
 .graph-kind-table { background: rgba(255, 140, 180, 0.2); color: #ffb3cc; }
 .graph-kind-file { background: rgba(150, 160, 190, 0.2); color: #ccd3e6; }
+.graph-kind-function { background: rgba(94, 214, 210, 0.2); color: #a9f0ed; }
 .graph-kind-api-call { background: rgba(180, 140, 255, 0.2); color: #d9c4ff; }
 .graph-detail {
   overflow: auto;

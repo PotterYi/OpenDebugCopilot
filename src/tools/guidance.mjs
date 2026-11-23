@@ -225,11 +225,12 @@ export function boundaryGuidance({ tool, code, details = null } = {}) {
 
   if (code === 'GRAPH_QUERY_REQUIRED') {
     return {
-      hint: 'trace_symbol 至少需要一个定位条件。先用 find_endpoints 或 search_source 拿到符号，再传 className+method / file+symbol。',
+      hint: 'trace_symbol 至少需要一个定位条件。日志堆栈直接传 stack；否则先用 find_endpoints/search_source 拿到符号，再传 className+method(+line) / file+symbol。',
       usage: [
         'find_endpoints({ method: "GET", path: "/system/user/list" })',
         'trace_symbol({ className: "UserController", method: "list" })',
         'trace_symbol({ file: "src/api/user.js", symbol: "listUser" })',
+        'trace_symbol({ stack: "at com.x.Service.method(Service.java:42)" })',
       ],
       details: { reason: 'empty-query' },
     };

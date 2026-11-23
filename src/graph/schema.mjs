@@ -13,6 +13,7 @@ export const NODE_KINDS = Object.freeze([
   'sql',
   'table',
   'file',
+  'function',
   'api-call',
 ]);
 
@@ -90,6 +91,7 @@ export const sqlNodeId = (namespace, statementId, line) => `sql:${namespace}.${s
 export const tableNodeId = (name) => `table:${String(name ?? '').toLowerCase()}`;
 export const frontendFileNodeId = (relativePath) => `web:${normalizeSlashes(relativePath)}`;
 export const apiCallNodeId = (relativePath, line, seq) => `api-call:${normalizeSlashes(relativePath)}@L${line}#${seq}`;
+export const webFunctionNodeId = (relativePath, name, line) => `web-fn:${normalizeSlashes(relativePath)}#${name}@L${line}`;
 export const fileNodeId = (relativePath) => `file:${normalizeSlashes(relativePath)}`;
 
 function cleanMeta(meta) {

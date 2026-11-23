@@ -136,3 +136,76 @@ public class C {
   assert.equal(result.stats.endpoints, 1);
   assert.equal(result.edges.filter((edge) => edge.kind === 'calls' && edge.reason === 'typed-call').length, 0);
 });
+
+test('resolves overloads, inherited/super calls and maps stack frames', async (t) => {
+  const backend = path.join(TMP, 'p1');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/Demo.java', `package com.demo;
+
+import org.springframework.stereotype.Service;
+import org.springframework.web.bind.annotation.*;
+
+class BaseService {
+    public void save(String value) { }
+}
+
+@Service
+class UserService extends BaseService {
+    public Object list() { return null; }
+    public Object list(String name) { return name; }
+    public Object foo(String value) { return value; }
+    public Object foo(Integer value) { return value; }
+    public void run() { super.save("x"); }
+}
+
+@RestController
+@RequestMapping("/u")
+class UserController {
+    private final UserService userService = null;
+
+    @GetMapping("/a")
+    public Object a() {
+        return userService.list("name");
+    }
+
+    @GetMapping("/b")
+    public Object b() {
+        boolean flag = true;
+        userService.run();
+        userService.foo(flag);
+        return userService.list();
+    }
+}
+`);
+
+  const result = await indexJava({ backendRoot: backend });
+  const graph = assembleGraph(result.nodes, result.edges, { roots: { backendRoot: backend } });
+  const calls = result.edges.filter((edge) => edge.kind === 'calls');
+  const methodA = result.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserController#a'));
+  const methodB = result.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserController#b'));
+  assert.ok(methodA && methodB);
+  const fromA = calls.find((edge) => edge.from === methodA.id);
+  assert.ok(fromA, JSON.stringify(calls.map((edge) => edge.from)));
+  assert.match(fromA.to, /#list@L\d+$/);
+  assert.equal(fromA.reason, 'typed-call');
+  const listString = result.nodes.find((node) => node.id === fromA.to);
+  assert.match(listString.meta.signature, /list\(String\)/);
+
+  const methodRun = result.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserService#run'));
+  assert.ok(methodRun);
+  const fromRun = calls.filter((edge) => edge.from === methodRun.id);
+  assert.ok(fromRun.some((edge) => edge.to.includes('BaseService#save') && edge.reason === 'super-call'));
+  const fromB = calls.filter((edge) => edge.from === methodB.id);
+  assert.ok(fromB.some((edge) => edge.to === 'java:com.demo.UserService' && edge.reason === 'overload-ambiguous'));
+  assert.ok(fromB.some((edge) => edge.to.includes('#list@') && edge.reason === 'typed-call'));
+
+  const stack = 'java.lang.IllegalStateException: boom\n\tat com.demo.UserController.a(Demo.java:25)';
+  const traced = traceSymbol(graph, { stack });
+  assert.equal(traced.found, true);
+  assert.equal(traced.matched, 1);
+  assert.equal(traced.frames[0].matchReason, 'stack-line');
+  assert.match(traced.frames[0].node.name, /UserController#a/);
+  assert.ok(traced.frames[0].forward.some((item) => item.node.kind === 'method' && item.node.name.includes('UserService#list')));
+  assert.ok(traced.frames[0].endpoints.some((item) => item.name === 'GET /u/a'));
+});

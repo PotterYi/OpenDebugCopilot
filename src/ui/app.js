@@ -179,6 +179,16 @@ const workspaceRecoveryModal = $('workspace-recovery-modal');
 const workspaceRecoveryList = $('workspace-recovery-list');
 const workspaceRecoveryMessage = $('workspace-recovery-message');
 const workspaceRecoveryClose = $('workspace-recovery-close');
+// WebContentsView is a native layer above the renderer. Hide it whenever a
+// DOM modal is open, otherwise the modal is drawn behind the embedded browser.
+const overlayModals = [profileModal, graphModal, modelModal, databaseModal, elementTriageModal, workspaceRecoveryModal]
+  .filter(Boolean);
+if (typeof MutationObserver !== 'undefined') {
+  const observer = new MutationObserver(() => syncBounds());
+  for (const modal of overlayModals) {
+    observer.observe(modal, { attributes: true, attributeFilter: ['hidden'] });
+  }
+}
 const followUpStates = new Map();
 const MAX_DEV_LOG_LINES = 300;
 const DEV_STATUS_LABELS = {
@@ -2806,7 +2816,8 @@ async function showRequest(id) {
 function syncBounds() {
   if (!browserSlot) return;
   const rect = browserSlot.getBoundingClientRect();
-  const visible = currentTab === 'browser' && rect.width > 4 && rect.height > 4;
+  const overlayOpen = overlayModals.some((modal) => !modal.hidden);
+  const visible = currentTab === 'browser' && !overlayOpen && rect.width > 4 && rect.height > 4;
   api.browser('setBounds', {
     x: rect.left,
     y: rect.top,
@@ -3146,6 +3157,7 @@ const GRAPH_KIND_LABELS = {
   sql: 'SQL',
   table: '表',
   file: '前端文件',
+  function: '前端函数',
   'api-call': '调用点',
 };
 
@@ -3202,7 +3214,7 @@ function filteredGraphNodes() {
     const metaText = node.meta ? JSON.stringify(node.meta) : '';
     return `${node.name} ${node.id} ${node.file ?? ''} ${metaText}`.toLowerCase().includes(text);
   });
-  const order = { endpoint: 0, class: 1, method: 2, sql: 3, table: 4, file: 5, 'api-call': 6 };
+  const order = { endpoint: 0, class: 1, method: 2, function: 3, sql: 4, table: 5, file: 6, 'api-call': 7 };
   filtered.sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9) || a.name.localeCompare(b.name));
   return filtered;
 }
@@ -3322,6 +3334,7 @@ async function loadGraph({ quiet = false } = {}) {
 
 function openGraphModal() {
   graphModal.hidden = false;
+  api.browser('setBounds', { visible: false }).catch(() => {});
   if (graphState.info && graphState.graph) {
     renderGraphSummary();
     renderGraphResults();
@@ -3333,6 +3346,7 @@ function openGraphModal() {
 
 function closeGraphModal() {
   graphModal.hidden = true;
+  requestAnimationFrame(syncBounds);
 }
 
 function handleGraphEvent(progress) {
