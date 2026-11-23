@@ -43,6 +43,8 @@ import { deleteRunWithWorkspacePolicy } from '../../core/run-delete.mjs';
 import { createMockAgent } from '../../agent/mock.mjs';
 import { createClaudeAgent } from '../../agent/claude.mjs';
 import { getLogFile, log, setLogFile } from '../../core/logger.mjs';
+import { buildGraphWithAgent } from '../../graph/agent-build.mjs';
+import { loadWorkspaceGraph } from '../../graph/build.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../..');
@@ -441,6 +443,64 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
       default:
         throw new Error(`dc:memory: unknown action ${payload.action}`);
     }
+  });
+
+  handle('dc:graph', async (event, payload = {}) => {
+    const action = payload.action ?? 'get';
+    if (action === 'get' || action === 'status') {
+      return service.getGraph({ full: payload.full === true });
+    }
+    if (action === 'query') {
+      return service.queryGraph(payload.queryAction ?? 'overview', payload);
+    }
+    if (action === 'build') {
+      const mode = payload.mode === 'agent' ? 'agent' : 'static';
+      const send = (progress) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('dc:graph:event', { ...progress, mode });
+        }
+      };
+      if (mode === 'static') {
+        send({ id: 'static', label: '重新生成本地静态图谱', status: 'start' });
+        const result = await service.buildGraphStatic();
+        send({
+          id: 'static',
+          label: '静态图谱已生成',
+          status: 'done',
+          detail: `${result.summary?.nodes ?? 0} 节点 / ${result.summary?.edges ?? 0} 边`,
+        });
+        return result;
+      }
+      const workspace = (await service.getConfig()).workspace;
+      const roots = await service.currentGraphRoots();
+      const auth = smoke ? null : resolveAgentAuth(await service.getAgentAuthRuntime());
+      const baseAgentOptions = agentOptionsFromWorkspace(workspace);
+      const configuredTurns = Number(baseAgentOptions.maxTurns);
+      const graphAgentTurns = Number.isFinite(configuredTurns) && configuredTurns > 0
+        ? Math.min(configuredTurns, 20)
+        : 12;
+      const agent = smoke
+        ? createMockAgent()
+        : createClaudeAgent({
+          ...baseAgentOptions,
+          maxTurns: graphAgentTurns,
+          toolMode: 'readonly',
+          auth,
+        });
+      return buildGraphWithAgent({
+        graphsDir: service.graphsDir,
+        roots,
+        agent,
+        onProgress: send,
+        onToolUse: (tool) => send({
+          id: `tool-${tool?.id ?? 'unknown'}`,
+          label: tool?.name ? `${tool.name}` : '图谱工具调用',
+          status: tool?.stage === 'start' ? 'start' : tool?.error ? 'error' : 'done',
+          detail: tool?.name ?? null,
+        }),
+      });
+    }
+    throw new Error(`dc:graph: unknown action ${action}`);
   });
 
   handle('dc:profiles', async (_event, payload = {}) => {
@@ -1178,6 +1238,7 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
             ? browser.session.fetch(url, init)
             : fetch(url, init);
         },
+        graphsDir: service.graphsDir,
         onProgress: sendProgress,
       };
       const outcome = element
@@ -1341,6 +1402,9 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
           git_diff: '查看代码变更',
           maven_dependencies: '分析 Maven 依赖',
           runtime_classpath: '对比运行 classpath',
+          find_endpoints: '查询接口图谱',
+          trace_symbol: '追踪代码链路',
+          find_sql: '查找 SQL 映射',
           query_db: '查询数据库',
           write_db: '写入数据库',
           run_command: '运行编译/测试',
@@ -1369,6 +1433,19 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
           window: followWindow,
           dir: ROOT,
         };
+        let followGraph = null;
+        try {
+          const loadedGraph = await loadWorkspaceGraph({
+            graphsDir: service.graphsDir,
+            roots: {
+              backendRoot: logContext.sourceRoot ?? null,
+              frontendRoot: logContext.frontendSourceRoot ?? null,
+            },
+          });
+          if (loadedGraph.available) followGraph = loadedGraph.graph;
+        } catch (error) {
+          log.warn('[graph] follow-up graph load failed:', error?.message ?? error);
+        }
         followTools = createTools({
           scenario,
           anchor: logContext.anchor ?? result.window?.anchor ?? Date.now(),
@@ -1381,6 +1458,7 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
           activeDatabaseId: logContext.activeDatabaseId ?? databaseConfig.activeId,
           approveWrite: createWriteApprover(event),
           runCommand: followRunCommand,
+          graph: followGraph,
           toolMode: toolMode === 'full' ? 'full' : (followRunCommand ? 'sandbox' : 'readonly'),
           buildProbeRoot: resolveBuildProbeRoot({
             sourceRoot: logContext.sourceRoot,
@@ -1831,6 +1909,10 @@ async function runSmoke(window, host, service) {
           extraSourceRootsFieldPresent: Boolean(document.querySelector('[name="extraSourceRoots"]')),
           logParserFieldPresent: Boolean(document.querySelector('[name="logParser"]')),
           modelModalPresent: Boolean(document.getElementById('model-modal')),
+          graphUiPresent: Boolean(document.getElementById('graph-modal'))
+            && Boolean(document.getElementById('graph-open'))
+            && Boolean(document.getElementById('graph-build-agent'))
+            && Boolean(document.getElementById('graph-results')),
           profileBarPresent: Boolean(document.getElementById('profile-select'))
             && Boolean(document.getElementById('profile-save-as')),
           profileModalOpens: (() => {
@@ -2230,6 +2312,13 @@ async function runSmoke(window, host, service) {
       pageTitle,
       menuHasLog: Boolean(Menu.getApplicationMenu()?.items?.some((item) => item.label === '日志')),
       menuHasDatabase: databaseMenuIndex >= 0,
+      menuHasGraph: Boolean(Menu.getApplicationMenu()?.items?.some((item) => item.label === '图谱')),
+      graphMenuRightOfModel: (() => {
+        const labels = Menu.getApplicationMenu()?.items?.map((item) => item.label) ?? [];
+        const graphIndex = labels.indexOf('图谱');
+        const logIndex = labels.indexOf('日志');
+        return modelMenuIndex >= 0 && graphIndex > modelMenuIndex && (logIndex === -1 || graphIndex < logIndex);
+      })(),
       databaseMenuLeftOfModel: databaseMenuIndex >= 0 && modelMenuIndex >= 0 && databaseMenuIndex < modelMenuIndex,
       databaseModalOpen: Boolean(databaseUi?.open),
       databaseUi,
@@ -2335,6 +2424,35 @@ function installApplicationMenu() {
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('dc:model:open', { focus: 'auth' });
+            }
+          },
+        },
+      ],
+    },
+    {
+      label: '图谱',
+      submenu: [
+        {
+          label: '生成/更新图谱（Agent）…',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('dc:graph:build', { mode: 'agent' });
+            }
+          },
+        },
+        {
+          label: '重新静态索引',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('dc:graph:build', { mode: 'static' });
+            }
+          },
+        },
+        {
+          label: '查看图谱…',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('dc:graph:open');
             }
           },
         },

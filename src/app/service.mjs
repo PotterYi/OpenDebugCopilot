@@ -11,6 +11,9 @@ import { getLogFile } from '../core/logger.mjs';
 import { buildReport, renderMarkdown } from '../report/report.mjs';
 import { normalizeSymptomCheck, verificationLevel } from '../core/symptom.mjs';
 import { actionStatusCounts, normalizeActionExecution } from '../core/actions.mjs';
+import { buildStaticGraph, loadWorkspaceGraph, resolveGraphRoots } from '../graph/build.mjs';
+import { describeGraph, graphFilePath, graphKey } from '../graph/store.mjs';
+import { findEndpoints, findSql, graphNeighbors, graphNode, graphPath, traceSymbol } from '../graph/query.mjs';
 
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const DB_QUERY_DIR = 'db-queries';
@@ -32,6 +35,7 @@ export function createService({ root = process.cwd(), configDir, runsDir, secret
   const agentAuthStore = createAgentAuthStore({ configDir: effectiveConfigDir, secretCodec });
   const memoryStore = createDiagnosisMemoryStore({ configDir: effectiveConfigDir });
   const runsRoot = path.resolve(runsDir ?? path.join(root, 'runs'));
+  const graphsDir = path.join(effectiveConfigDir, 'code-graph');
 
   async function getConfig() {
     return {
@@ -421,12 +425,67 @@ export function createService({ root = process.cwd(), configDir, runsDir, secret
     return memoryStore.mergeCandidates(identity, candidates);
   }
 
+  async function currentGraphRoots() {
+    const workspace = await store.getWorkspace();
+    return resolveGraphRoots({ workspace, root });
+  }
+
+  async function getGraph({ full = false } = {}) {
+    const roots = await currentGraphRoots();
+    const bundle = await loadWorkspaceGraph({ graphsDir, roots });
+    return {
+      ...describeGraph(bundle),
+      key: graphKey(roots),
+      ...(full && bundle.available ? { graph: bundle.graph } : {}),
+    };
+  }
+
+  async function buildGraphStatic() {
+    const roots = await currentGraphRoots();
+    const bundle = await buildStaticGraph({ graphsDir, roots });
+    return {
+      ...describeGraph(bundle),
+      key: graphKey(roots),
+      graph: bundle.graph,
+    };
+  }
+
+  async function queryGraph(action, payload = {}) {
+    const roots = await currentGraphRoots();
+    const bundle = await loadWorkspaceGraph({ graphsDir, roots });
+    if (!bundle.available) {
+      return {
+        available: false,
+        status: bundle.status ?? 'missing',
+        error: bundle.error ?? null,
+        note: '当前工作区还没有代码图谱，请先生成',
+      };
+    }
+    const graph = bundle.graph;
+    if (action === 'overview') {
+      return { available: true, summary: graph.summary, meta: graph.meta ?? {}, roots: graph.roots };
+    }
+    if (action === 'endpoints') return { available: true, ...findEndpoints(graph, payload) };
+    if (action === 'trace') return { available: true, ...traceSymbol(graph, payload) };
+    if (action === 'sql') return { available: true, ...findSql(graph, payload) };
+    if (action === 'neighbors') return { available: true, ...graphNeighbors(graph, payload.nodeId, payload) };
+    if (action === 'node') return { available: true, ...graphNode(graph, payload.nodeId) };
+    if (action === 'path') return { available: true, ...graphPath(graph, payload.from, payload.to, payload) };
+    throw new AppError('GRAPH_ACTION_UNKNOWN', `unknown graph action: ${action}`, { exitCode: 2 });
+  }
+
   return {
     root,
     runsRoot,
+    graphsDir,
     configDir: path.resolve(effectiveConfigDir),
     store,
     databaseStore,
+    getGraph,
+    buildGraphStatic,
+    queryGraph,
+    currentGraphRoots,
+    graphFilePathFor: (roots) => graphFilePath(graphsDir, roots),
     getConfig,
     saveConfig,
     listRuns,

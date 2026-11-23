@@ -1,0 +1,979 @@
+import { readFile, readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import {
+  classNodeId,
+  endpointNodeId,
+  joinRoutePaths,
+  methodNodeId,
+  normalizeGraphPath,
+  sqlNodeId,
+  tableNodeId,
+} from './schema.mjs';
+
+const JAVA_EXT = '.java';
+const XML_EXT = '.xml';
+const IGNORED_DIRS = new Set([
+  'node_modules', '.git', '.tmp', 'runs', 'dist', 'build', 'target', 'out',
+  'coverage', '.idea', '.vscode', '.next', '.nuxt', 'vendor', 'test', 'tests',
+]);
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
+const CONTROL_KEYWORDS = new Set([
+  'if', 'for', 'while', 'switch', 'catch', 'try', 'synchronized', 'return',
+  'throw', 'else', 'do', 'new', 'super', 'this', 'case', 'default', 'assert',
+]);
+const COMMON_STATIC_RECEIVERS = new Set([
+  'String', 'StringBuilder', 'StringBuffer', 'Objects', 'System', 'Math',
+  'Collections', 'Arrays', 'Optional', 'Stream', 'Collectors', 'LocalDate',
+  'LocalDateTime', 'LocalTime', 'BigDecimal', 'BigInteger', 'Integer', 'Long',
+  'Boolean', 'Double', 'Float', 'Short', 'Byte', 'Character', 'UUID', 'Date',
+  'Instant', 'Duration', 'List', 'Map', 'Set', 'Iterable',
+]);
+
+const normalizeRel = (value) => String(value ?? '').split('\\').join('/');
+
+function lineStarts(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\n') starts.push(i + 1);
+  }
+  return starts;
+}
+
+function lineAt(starts, index) {
+  let low = 0;
+  let high = starts.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (starts[mid] <= index) low = mid + 1;
+    else high = mid - 1;
+  }
+  return high + 1;
+}
+
+/**
+ * Replace comments with spaces (and optionally string/char contents) while
+ * keeping every character offset stable, so line numbers stay correct.
+ */
+function maskJava(text, { maskStrings = false } = {}) {
+  const chars = text.split('');
+  const blank = (index) => {
+    if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
+  };
+  let state = 'code';
+  for (let i = 0; i < chars.length; i += 1) {
+    const c = chars[i];
+    const next = chars[i + 1];
+    if (state === 'code') {
+      if (c === '/' && next === '/') {
+        state = 'line-comment';
+        blank(i);
+        blank(i + 1);
+        i += 1;
+      } else if (c === '/' && next === '*') {
+        state = 'block-comment';
+        blank(i);
+        blank(i + 1);
+        i += 1;
+      } else if (c === '"' && text.slice(i, i + 3) === '"""') {
+        state = 'text-block';
+        if (maskStrings) {
+          blank(i);
+          blank(i + 1);
+          blank(i + 2);
+        }
+        i += 2;
+      } else if (c === '"') {
+        state = 'string';
+        if (maskStrings) blank(i);
+      } else if (c === "'") {
+        state = 'char';
+        if (maskStrings) blank(i);
+      }
+    } else if (state === 'line-comment') {
+      if (c === '\n') state = 'code';
+      else blank(i);
+    } else if (state === 'block-comment') {
+      if (c === '*' && next === '/') {
+        blank(i);
+        blank(i + 1);
+        i += 1;
+        state = 'code';
+      } else {
+        blank(i);
+      }
+    } else if (state === 'text-block') {
+      if (c === '"' && text.slice(i, i + 3) === '"""') {
+        if (maskStrings) {
+          blank(i);
+          blank(i + 1);
+          blank(i + 2);
+        }
+        i += 2;
+        state = 'code';
+      } else if (maskStrings) {
+        blank(i);
+      }
+    } else if (state === 'string' || state === 'char') {
+      const quote = state === 'string' ? '"' : "'";
+      if (c === '\\') {
+        if (maskStrings) {
+          blank(i);
+          if (i + 1 < chars.length) blank(i + 1);
+        }
+        i += 1;
+      } else if (c === quote) {
+        if (maskStrings) blank(i);
+        state = 'code';
+      } else if (maskStrings) {
+        blank(i);
+      }
+    }
+  }
+  return chars.join('');
+}
+
+function findMatching(structural, openIndex, open = '{', close = '}') {
+  let depth = 0;
+  for (let i = openIndex; i < structural.length; i += 1) {
+    if (structural[i] === open) depth += 1;
+    else if (structural[i] === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function parseAnnotationList(text, start, end) {
+  const list = [];
+  let i = start;
+  while (i < end) {
+    const at = text.indexOf('@', i);
+    if (at === -1 || at >= end) break;
+    // Skip e-mail-like or annotation-looking strings; the caller passes prefixes.
+    let j = at + 1;
+    while (j < end && /[A-Za-z0-9_$.]/.test(text[j])) j += 1;
+    const name = text.slice(at + 1, j);
+    if (!name) {
+      i = at + 1;
+      continue;
+    }
+    let args = null;
+    let k = j;
+    while (k < end && /\s/.test(text[k])) k += 1;
+    if (text[k] === '(') {
+      const close = findMatching(text, k, '(', ')');
+      if (close !== -1 && close < end) {
+        args = text.slice(k + 1, close);
+        k = close + 1;
+      }
+    }
+    list.push({ name, args, start: at, end: k });
+    i = k;
+  }
+  return list;
+}
+
+function stringLiterals(text) {
+  const out = [];
+  const re = /"((?:\\.|[^"\\])*)"/g;
+  let match;
+  while ((match = re.exec(text ?? '')) !== null) {
+    out.push(match[1].replace(/\\(["\\/])/g, '$1'));
+  }
+  return out;
+}
+
+function annotationPaths(args) {
+  if (!args) return [];
+  // Only value/path are routing attributes. produces/consumes/headers/name are
+  // also strings and must never become endpoints.
+  const named = [];
+  const re = /(?:value|path)[ \t]*=[ \t]*([{][^}]*[}]|"[^"]*")/g;
+  let match;
+  while ((match = re.exec(args)) !== null) {
+    named.push(...stringLiterals(match[1]));
+  }
+  if (named.length > 0) return named;
+  const shortcut = args.split(/,?\s*(?:method|produces|consumes|headers|params|name)\s*=/)[0];
+  return stringLiterals(shortcut);
+}
+
+function parseTypeName(text) {
+  const cleaned = String(text ?? '')
+    .replace(/@[\w.]+(?:\([^)]*\))?/g, ' ')
+    .replace(/\b(?:final|volatile|transient)\b/g, ' ')
+    .trim();
+  const withoutGenerics = cleaned.replace(/<.*>/g, '').replace(/\[\]/g, '').trim();
+  const simple = withoutGenerics.split('.').pop() ?? withoutGenerics;
+  return { raw: withoutGenerics, simple };
+}
+
+function typeList(text) {
+  return String(text ?? '')
+    .replace(/<[^<>]*>/g, '')
+    .split(',')
+    .map((item) => item.trim().split(/\s+/).pop())
+    .map((item) => item?.replace(/[<>{};]/g, ''))
+    .filter(Boolean);
+}
+
+function parseParams(text) {
+  const params = [];
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === '<') depth += 1;
+    else if (c === '>') depth = Math.max(0, depth - 1);
+    else if (c === ',' && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const annotations = parseAnnotationList(trimmed, 0, trimmed.length);
+    const semicolon = trimmed.lastIndexOf(']');
+    const withoutAnnotations = trimmed.replace(/@[\w.]+(?:\([^)]*\))?/g, ' ').trim();
+    const tokens = withoutAnnotations.split(/\s+/).filter(Boolean);
+    const name = tokens.pop()?.replace(/\[\]$/, '') ?? null;
+    const type = parseTypeName(tokens.join(' '));
+    params.push({
+      name,
+      type: type.simple,
+      rawType: type.raw,
+      annotations: annotations.map((item) => item.name),
+      _semicolon: semicolon,
+    });
+  }
+  return params;
+}
+
+function detectStereotype(annotationNames, fqcn, kind, file) {
+  const names = new Set(annotationNames);
+  if (names.has('RestController') || names.has('Controller')) return { stereotype: 'controller', reason: 'annotation' };
+  if (names.has('Service')) return { stereotype: 'service', reason: 'annotation' };
+  if (names.has('Mapper')) return { stereotype: 'mapper', reason: 'annotation' };
+  if (names.has('Repository')) return { stereotype: 'repository', reason: 'annotation' };
+  if (names.has('Component')) return { stereotype: 'component', reason: 'annotation' };
+  if (kind === 'interface') {
+    const normalized = normalizeGraphPath(file);
+    const packageText = fqcn.slice(0, Math.max(0, fqcn.lastIndexOf('.')));
+    if (/\/mapper\//i.test(normalized) || /(?:^|\.)mapper(?:\.|$)/i.test(packageText)) {
+      return { stereotype: 'mapper', reason: 'package-heuristic' };
+    }
+    if (/(?:^|\.)service(?:\.|$)/i.test(packageText)) {
+      return { stereotype: 'service', reason: 'package-heuristic' };
+    }
+  }
+  return { stereotype: 'other', reason: 'none' };
+}
+
+function mappingOf(annotations) {
+  const mappings = [];
+  for (const annotation of annotations) {
+    const short = annotation.name.split('.').pop();
+    const paths = annotationPaths(annotation.args);
+    const source = annotation.args ?? '';
+    if (short === 'GetMapping') mappings.push({ http: ['GET'], paths, reason: 'GetMapping' });
+    else if (short === 'PostMapping') mappings.push({ http: ['POST'], paths, reason: 'PostMapping' });
+    else if (short === 'PutMapping') mappings.push({ http: ['PUT'], paths, reason: 'PutMapping' });
+    else if (short === 'DeleteMapping') mappings.push({ http: ['DELETE'], paths, reason: 'DeleteMapping' });
+    else if (short === 'PatchMapping') mappings.push({ http: ['PATCH'], paths, reason: 'PatchMapping' });
+    else if (short === 'RequestMapping') {
+      const methods = [...source.matchAll(/RequestMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)/g)].map((item) => item[1]);
+      mappings.push({ http: methods.length > 0 ? methods : ['ANY'], paths, reason: 'RequestMapping' });
+    }
+  }
+  return mappings;
+}
+
+async function walk(root, predicate, limit) {
+  const out = [];
+  const queue = [path.resolve(root)];
+  while (queue.length > 0 && out.length < limit) {
+    const dir = queue.shift();
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (out.length >= limit) break;
+      const absolute = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith('.') && !IGNORED_DIRS.has(entry.name)) queue.push(absolute);
+      } else if (entry.isFile() && predicate(entry.name)) {
+        out.push(absolute);
+      }
+    }
+  }
+  return out;
+}
+
+async function readText(file) {
+  const info = await stat(file);
+  if (info.size > MAX_FILE_BYTES) return null;
+  return readFile(file, 'utf8');
+}
+
+function buildDepthMap(structural, start, end) {
+  const map = new Int16Array(Math.max(0, end - start + 1));
+  let depth = 0;
+  for (let i = start; i <= end; i += 1) {
+    map[i - start] = depth;
+    if (structural[i] === '{') depth += 1;
+    else if (structural[i] === '}') depth -= 1;
+  }
+  return map;
+}
+
+const CLASS_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*(class|interface|enum|record)\s+([A-Za-z_$][\w$]*)([^{;]*)/g;
+const METHOD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:public|protected|private|static|final|abstract|synchronized|native|default|strictfp)\s+)*)((?:[A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+)?([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*(?:throws\s+[^{]+)?\{/g;
+const ABSTRACT_METHOD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:public|protected|private|static|final|abstract|default)\s+)*)((?:[A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+)([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*(?:throws\s+[^{]+)?;/g;
+const FIELD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:private|protected|public|static|final|transient|volatile)\s+)+)([A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+([A-Za-z_$][\w$]*)\s*(?:=[^;]*)?;/g;
+const LOCAL_RE = /\b([A-Z][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+([a-z_$][\w$]*)\s*(?:=|;)/g;
+const NEW_RE = /\bnew\s+([A-Z][\w$]*)\s*\(/g;
+const CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+
+function parseJavaFile(text, relativeFile) {
+  const clean = maskJava(text, { maskStrings: false });
+  const structural = maskJava(text, { maskStrings: true });
+  const starts = lineStarts(clean);
+  const packageMatch = /\bpackage\s+([A-Za-z_$][\w$.]*)\s*;/.exec(clean);
+  const packageName = packageMatch?.[1] ?? '';
+  const classes = [];
+
+  CLASS_RE.lastIndex = 0;
+  let match;
+  while ((match = CLASS_RE.exec(clean)) !== null) {
+    const kind = match[2];
+    const name = match[3];
+    const before = clean.slice(Math.max(0, match.index - 1), match.index);
+    if (before === '.') continue;
+    const open = structural.indexOf('{', match.index + match[0].length - 1);
+    if (open === -1) continue;
+    const close = findMatching(structural, open);
+    if (close === -1) continue;
+    const annotations = parseAnnotationList(match[1], 0, match[1].length);
+    const header = match[4] ?? '';
+    const implementsMatch = /\bimplements\s+([^{]+)/i.exec(header);
+    const extendsMatch = /\bextends\s+([^{]+)/i.exec(header);
+    const implementsTypes = [
+      ...(implementsMatch ? typeList(implementsMatch[1]) : []),
+      ...(kind === 'interface' && extendsMatch ? typeList(extendsMatch[1]) : []),
+    ];
+    classes.push({
+      kind,
+      name,
+      annotations,
+      annotationNames: annotations.map((item) => item.name.split('.').pop()),
+      implementsTypes,
+      open,
+      close,
+      line: lineAt(starts, match.index),
+      packageName,
+      simpleName: name,
+      fqcn: packageName ? `${packageName}.${name}` : name,
+      file: relativeFile,
+      text,
+      clean,
+      structural,
+      starts,
+      methods: [],
+      fields: [],
+      locals: [],
+      parent: null,
+    });
+  }
+
+  // Nested classes: assign a parent and prefix the FQCN.
+  const sorted = [...classes].sort((a, b) => a.open - b.open || b.close - a.close);
+  for (const item of sorted) {
+    let parent = null;
+    for (const candidate of sorted) {
+      if (candidate === item) continue;
+      if (candidate.open < item.open && candidate.close > item.close) {
+        if (!parent || candidate.open > parent.open) parent = candidate;
+      }
+    }
+    item.parent = parent;
+    if (parent) item.fqcn = `${parent.fqcn}.${item.simpleName}`;
+  }
+
+  for (const cls of sorted) {
+    const depth = buildDepthMap(cls.structural, cls.open + 1, cls.close - 1);
+    const inClassDepth = (index) => depth[index - (cls.open + 1)] ?? 0;
+
+    METHOD_RE.lastIndex = 0;
+    while ((match = METHOD_RE.exec(cls.clean.slice(cls.open + 1, cls.close))) !== null) {
+      const absoluteIndex = cls.open + 1 + match.index;
+      if (inClassDepth(absoluteIndex) !== 0) continue;
+      const methodName = match[4];
+      if (CONTROL_KEYWORDS.has(methodName)) continue;
+      if (!match[3] && methodName !== cls.simpleName) continue;
+      const prefix = cls.clean.slice(Math.max(cls.open + 1, absoluteIndex - 24), absoluteIndex);
+      if (/(?:new|\->|=|\.|,)\s*$/.test(prefix)) continue;
+      const methodOpen = cls.open + 1 + match.index + match[0].length - 1;
+      if (cls.structural[methodOpen] !== '{') continue;
+      const methodClose = findMatching(cls.structural, methodOpen);
+      if (methodClose === -1) continue;
+      const annotations = parseAnnotationList(match[1], 0, match[1].length);
+      const modifiers = (match[2] ?? '').trim();
+      const params = parseParams(match[5] ?? '');
+      cls.methods.push({
+        name: methodName,
+        line: lineAt(cls.starts, absoluteIndex),
+        annotations,
+        annotationNames: annotations.map((item) => item.name.split('.').pop()),
+        params,
+        modifiers,
+        open: methodOpen,
+        close: methodClose,
+        bodyStart: methodOpen + 1,
+      });
+    }
+
+    // Interface / abstract methods end with ';' instead of a body. MyBatis
+    // mapper interfaces are exactly this shape, so they must enter the graph.
+    ABSTRACT_METHOD_RE.lastIndex = 0;
+    while ((match = ABSTRACT_METHOD_RE.exec(cls.clean.slice(cls.open + 1, cls.close))) !== null) {
+      const absoluteIndex = cls.open + 1 + match.index;
+      if (inClassDepth(absoluteIndex) !== 0) continue;
+      const methodName = match[4];
+      if (CONTROL_KEYWORDS.has(methodName) || methodName === cls.simpleName) continue;
+      const prefix = cls.clean.slice(Math.max(cls.open + 1, absoluteIndex - 24), absoluteIndex);
+      if (/(?:\.|=|,)\s*$/.test(prefix)) continue;
+      const annotations = parseAnnotationList(match[1], 0, match[1].length);
+      cls.methods.push({
+        name: methodName,
+        line: lineAt(cls.starts, absoluteIndex),
+        annotations,
+        annotationNames: annotations.map((item) => item.name.split('.').pop()),
+        params: parseParams(match[5] ?? ''),
+        modifiers: (match[2] ?? '').trim(),
+        open: -1,
+        close: -1,
+        bodyStart: absoluteIndex,
+        body: '',
+        abstract: true,
+      });
+    }
+
+    FIELD_RE.lastIndex = 0;
+    while ((match = FIELD_RE.exec(cls.clean.slice(cls.open + 1, cls.close))) !== null) {
+      const absoluteIndex = cls.open + 1 + match.index;
+      if (inClassDepth(absoluteIndex) !== 0) continue;
+      const type = parseTypeName(match[3]);
+      cls.fields.push({
+        name: match[4],
+        type: type.simple,
+        rawType: type.raw,
+        line: lineAt(cls.starts, absoluteIndex),
+        annotations: parseAnnotationList(match[1], 0, match[1].length).map((item) => item.name.split('.').pop()),
+      });
+    }
+
+    for (const method of cls.methods) {
+      for (const param of method.params) {
+        if (param.type) cls.fields.push({ name: param.name, type: param.type, rawType: param.rawType, injected: true });
+      }
+      const body = method.abstract ? '' : cls.clean.slice(method.bodyStart, method.close);
+      method.body = body;
+      method.locals = [];
+      LOCAL_RE.lastIndex = 0;
+      let local;
+      while ((local = LOCAL_RE.exec(body)) !== null) {
+        const type = parseTypeName(local[1]);
+        if (type.simple) {
+          const entry = { name: local[2], type: type.simple };
+          method.locals.push(entry);
+          cls.locals.push(entry);
+        }
+      }
+      NEW_RE.lastIndex = 0;
+      while ((local = NEW_RE.exec(body)) !== null) {
+        const entry = { name: null, type: local[1] };
+        method.locals.push(entry);
+        cls.locals.push(entry);
+      }
+    }
+    // Large buffers are only needed while parsing this file; drop them before
+    // the next file is loaded so a big repository stays within a sane memory budget.
+    cls.text = null;
+    cls.clean = null;
+    cls.structural = null;
+  }
+
+  return { packageName, classes, starts };
+}
+
+function xmlDecode(text) {
+  return String(text ?? '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function sqlTables(sqlText) {
+  const text = xmlDecode(sqlText).replace(/<\/?[^>]+>/g, ' ');
+  const tables = new Set();
+  const re = /\b(?:from|join|into|update)\s+([A-Za-z_][\w$.]*)/gi;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const name = match[1].replace(/[.,;]+$/, '');
+    if (!name || /^\d/.test(name)) continue;
+    if (/^(?:select|where|set|values|dual)$/i.test(name)) continue;
+    tables.add(name.split('.').pop().toLowerCase());
+  }
+  return [...tables];
+}
+
+function parseMyBatisXml(text, relativeFile, starts) {
+  const nodes = [];
+  const edges = [];
+  let statements = 0;
+  const namespaceMatch = /<mapper\b[^>]*\bnamespace\s*=\s*"([^"]+)"/i.exec(text);
+  const namespace = namespaceMatch?.[1] ?? null;
+  if (!namespace) return { nodes, edges, statements };
+  const re = /<(select|insert|update|delete)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const statementType = match[1].toLowerCase();
+    const idMatch = /\bid\s*=\s*"([^"]+)"/i.exec(match[2]);
+    if (!idMatch) continue;
+    const statementId = idMatch[1];
+    const line = lineAt(starts, match.index);
+    const tables = sqlTables(match[3]);
+    statements += 1;
+    const id = sqlNodeId(namespace, statementId, line);
+    nodes.push({
+      id,
+      kind: 'sql',
+      name: `${namespace}.${statementId}`,
+      file: relativeFile,
+      line,
+      meta: { statementType, tables, namespace, statementId },
+    });
+    const edgeKind = statementType === 'select' ? 'reads' : 'writes';
+    for (const table of tables) {
+      nodes.push({ id: tableNodeId(table), kind: 'table', name: table, meta: { source: 'mybatis-xml' } });
+      edges.push({
+        from: id,
+        to: tableNodeId(table),
+        kind: edgeKind,
+        confidence: 'high',
+        reason: 'mybatis-xml',
+        file: relativeFile,
+        line,
+      });
+    }
+  }
+  return { nodes, edges, namespace, statements };
+}
+
+/**
+ * Build the backend half of the graph from Spring MVC annotations, typed
+ * injections/calls and MyBatis XML. Every relationship carries a reason and a
+ * confidence; ambiguous overloads fall back to a class-level edge.
+ */
+export async function indexJava({
+  backendRoot,
+  maxJavaFiles = 8000,
+  maxXmlFiles = 3000,
+  onProgress = null,
+} = {}) {
+  if (!backendRoot) return { nodes: [], edges: [], stats: { javaFiles: 0, xmlFiles: 0 }, warnings: ['backend root is not configured'] };
+  const warnings = [];
+  let resolvedRoot;
+  try {
+    resolvedRoot = path.resolve(backendRoot);
+    const info = await stat(resolvedRoot);
+    if (!info.isDirectory()) throw new Error('not a directory');
+  } catch (error) {
+    return { nodes: [], edges: [], stats: { javaFiles: 0, xmlFiles: 0 }, warnings: [`backend root unavailable: ${error?.message ?? error}`] };
+  }
+
+  onProgress?.({ label: '扫描 Java 源码', status: 'start' });
+  const javaFiles = await walk(resolvedRoot, (name) => name.endsWith(JAVA_EXT), maxJavaFiles);
+  const parsedFiles = [];
+  for (const file of javaFiles) {
+    const text = await readText(file).catch(() => null);
+    if (!text) {
+      warnings.push(`skipped unreadable/oversized: ${normalizeRel(path.relative(resolvedRoot, file))}`);
+      continue;
+    }
+    const relative = normalizeRel(path.relative(resolvedRoot, file));
+    parsedFiles.push(parseJavaFile(text, relative));
+  }
+
+  const allClasses = parsedFiles.flatMap((parsed) => parsed.classes);
+  const classByFqcn = new Map();
+  const classBySimple = new Map();
+  for (const cls of allClasses) {
+    classByFqcn.set(cls.fqcn, cls);
+    const list = classBySimple.get(cls.simpleName) ?? [];
+    list.push(cls);
+    classBySimple.set(cls.simpleName, list);
+  }
+
+  for (const cls of allClasses) {
+    const { stereotype, reason } = detectStereotype(cls.annotationNames, cls.fqcn, cls.kind, cls.file);
+    cls.stereotype = stereotype;
+    cls.stereotypeReason = reason;
+    cls.selected = stereotype !== 'other';
+  }
+
+  // One hop: classes referenced by fields/locals/new of selected classes become
+  // part of the graph (so controller -> service -> mapper chains have methods).
+  const addSelected = (simpleOrFqcn) => {
+    const byFqcn = classByFqcn.get(simpleOrFqcn);
+    if (byFqcn && !byFqcn.selected) {
+      byFqcn.selected = true;
+      byFqcn.linked = true;
+      return true;
+    }
+    const candidates = classBySimple.get(simpleOrFqcn) ?? [];
+    if (candidates.length === 1 && !candidates[0].selected) {
+      candidates[0].selected = true;
+      candidates[0].linked = true;
+      return true;
+    }
+    return false;
+  };
+  let changed = true;
+  const referenced = new Set();
+  while (changed) {
+    changed = false;
+    for (const cls of allClasses) {
+      if (!cls.selected) continue;
+      for (const field of cls.fields) if (field.type) referenced.add(field.type);
+      for (const local of cls.locals) if (local.type) referenced.add(local.type);
+    }
+    for (const name of referenced) {
+      if (addSelected(name)) changed = true;
+    }
+  }
+
+  // Drop method bodies for classes that are not part of the request graph; they
+  // were only parsed to build the type index.
+  for (const cls of allClasses) {
+    if (cls.selected) continue;
+    for (const method of cls.methods) method.body = null;
+    cls.methods = cls.methods.map((method) => ({ ...method, body: null, params: method.params ?? [] }));
+  }
+
+  const resolveClass = (type) => {
+    if (!type) return null;
+    const direct = classByFqcn.get(type);
+    if (direct) return direct;
+    const candidates = classBySimple.get(type) ?? [];
+    if (candidates.length === 1) return candidates[0];
+    return null;
+  };
+
+  const nodes = [];
+  const edges = [];
+  const nodeIds = new Set();
+  const addNode = (node) => {
+    if (!node?.id || nodeIds.has(node.id)) return false;
+    nodeIds.add(node.id);
+    nodes.push(node);
+    return true;
+  };
+  const addEdge = (edge) => {
+    if (!edge) return;
+    edges.push(edge);
+  };
+
+  let methodCount = 0;
+  let endpointCount = 0;
+  const endpointSeen = new Set();
+  const classImports = new Map();
+
+  // Emit class/method/injection/call nodes+edges.
+  for (const cls of allClasses) {
+    if (!cls.selected) continue;
+    addNode({
+      id: classNodeId(cls.fqcn),
+      kind: 'class',
+      name: cls.fqcn,
+      file: cls.file,
+      line: cls.line,
+      meta: { stereotype: cls.stereotype, kind: cls.kind, simpleName: cls.simpleName },
+    });
+    for (const field of cls.fields) {
+      const target = resolveClass(field.type);
+      if (!target || !target.selected) continue;
+      // One dependency edge per class pair; prefer the high-confidence
+      // constructor/@Autowired evidence over a plain field type.
+      const key = `${cls.fqcn}->${target.fqcn}`;
+      const confidence = field.injected || field.annotations.includes('Autowired') || field.annotations.includes('Resource')
+        ? 'high' : 'medium';
+      const existing = classImports.get(key);
+      if (existing && existing.confidence === 'high') continue;
+      classImports.set(key, {
+        from: classNodeId(cls.fqcn),
+        to: classNodeId(target.fqcn),
+        kind: 'imports',
+        confidence,
+        reason: field.injected ? 'constructor-injection' : 'field-type',
+        file: cls.file,
+        line: field.line ?? cls.line,
+        meta: { field: field.name },
+      });
+    }
+    for (const method of cls.methods) {
+      // Constructors are useful for injection analysis but not as graph nodes.
+      if (method.name === cls.simpleName) continue;
+      const id = methodNodeId(cls.fqcn, method.name, method.line);
+      addNode({
+        id,
+        kind: 'method',
+        name: `${cls.fqcn}#${method.name}`,
+        file: cls.file,
+        line: method.line,
+        meta: {
+          stereotype: cls.stereotype,
+          className: cls.simpleName,
+          fqcn: cls.fqcn,
+          params: method.params.length,
+          http: mappingOf(method.annotations).flatMap((item) => item.http),
+        },
+      });
+      methodCount += 1;
+      addEdge({
+        from: id,
+        to: classNodeId(cls.fqcn),
+        kind: 'member-of',
+        confidence: 'high',
+        reason: 'class-member',
+        file: cls.file,
+        line: method.line,
+      });
+
+      // Controller endpoints.
+      if (cls.stereotype === 'controller') {
+        const classMappings = mappingOf(cls.annotations);
+        const basePaths = classMappings.flatMap((item) => (item.paths.length > 0 ? item.paths : ['']));
+        const methodMappings = mappingOf(method.annotations);
+        for (const mapping of methodMappings) {
+          const paths = mapping.paths.length > 0 ? mapping.paths : [''];
+          for (const base of (basePaths.length > 0 ? basePaths : [''])) {
+            for (const tail of paths) {
+              const fullPath = joinRoutePaths(base, tail);
+              for (const http of mapping.http) {
+                let id = endpointNodeId(http, fullPath);
+                if (endpointSeen.has(id)) id = `${id}#${cls.fqcn}@L${method.line}`;
+                endpointSeen.add(id);
+                addNode({
+                  id,
+                  kind: 'endpoint',
+                  name: `${http} ${fullPath}`,
+                  file: cls.file,
+                  line: method.line,
+                  meta: {
+                    http,
+                    path: fullPath,
+                    controller: cls.fqcn,
+                    handler: method.name,
+                  },
+                });
+                addEdge({
+                  from: id,
+                  to: methodNodeId(cls.fqcn, method.name, method.line),
+                  kind: 'handled-by',
+                  confidence: 'high',
+                  reason: mapping.reason,
+                  file: cls.file,
+                  line: method.line,
+                });
+                endpointCount += 1;
+              }
+            }
+          }
+        }
+      }
+
+      // Typed calls inside this method.
+      const classFields = new Map(cls.fields.filter((field) => field.name && field.type).map((field) => [field.name, field.type]));
+      const classLocals = new Map((method.locals ?? []).filter((local) => local.name && local.type).map((local) => [local.name, local.type]));
+      const body = method.body ?? '';
+      const callMatches = [];
+      CALL_RE.lastIndex = 0;
+      let call;
+      while ((call = CALL_RE.exec(body)) !== null) {
+        callMatches.push({ receiver: call[1], name: call[2], index: call.index });
+      }
+      for (const hit of callMatches) {
+        if (hit.receiver === 'this') {
+          const targetMethod = cls.methods.find((item) => item.name === hit.name && item !== method);
+          if (targetMethod) {
+            addEdge({
+              from: id,
+              to: methodNodeId(cls.fqcn, targetMethod.name, targetMethod.line),
+              kind: 'calls',
+              confidence: 'high',
+              reason: 'this-call',
+              file: cls.file,
+              line: lineAt(cls.starts, method.bodyStart + hit.index),
+            });
+          }
+          continue;
+        }
+        if (COMMON_STATIC_RECEIVERS.has(hit.receiver)) continue;
+        const type = classFields.get(hit.receiver) ?? classLocals.get(hit.receiver) ?? (classByFqcn.has(hit.receiver) ? hit.receiver : null);
+        if (!type) continue;
+        const target = resolveClass(type);
+        if (!target || !target.selected) continue;
+        const candidates = target.methods.filter((item) => item.name === hit.name);
+        const line = lineAt(cls.starts, method.bodyStart + hit.index);
+        if (candidates.length === 1) {
+          addEdge({
+            from: id,
+            to: methodNodeId(target.fqcn, candidates[0].name, candidates[0].line),
+            kind: 'calls',
+            confidence: 'high',
+            reason: 'typed-call',
+            file: cls.file,
+            line,
+          });
+        } else if (candidates.length > 1) {
+          addEdge({
+            from: id,
+            to: classNodeId(target.fqcn),
+            kind: 'calls',
+            confidence: 'medium',
+            reason: 'overload-ambiguous',
+            file: cls.file,
+            line,
+          });
+        }
+      }
+    }
+  }
+
+  // Interface dispatch: an interface method points at its implementation
+  // method(s) so trace_symbol can cross Controller -> IService -> ServiceImpl.
+  for (const cls of allClasses) {
+    if (!cls.selected || cls.kind !== 'class') continue;
+    for (const typeName of cls.implementsTypes ?? []) {
+      const iface = resolveClass(typeName);
+      if (!iface || !iface.selected || iface === cls) continue;
+      for (const ifaceMethod of iface.methods) {
+        if (ifaceMethod.name === iface.simpleName) continue;
+        const impls = cls.methods.filter((method) => method.name === ifaceMethod.name
+          && method.name !== cls.simpleName
+          && (method.params?.length ?? 0) === (ifaceMethod.params?.length ?? 0));
+        for (const impl of impls) {
+          addEdge({
+            from: methodNodeId(iface.fqcn, ifaceMethod.name, ifaceMethod.line),
+            to: methodNodeId(cls.fqcn, impl.name, impl.line),
+            kind: 'implements',
+            confidence: impls.length === 1 ? 'high' : 'medium',
+            reason: 'interface-impl',
+            file: cls.file,
+            line: impl.line,
+            meta: { interface: iface.fqcn, implementation: cls.fqcn },
+          });
+        }
+      }
+    }
+  }
+
+  for (const edge of classImports.values()) addEdge(edge);
+
+  // MyBatis XML statements and tables.
+  onProgress?.({ label: '扫描 MyBatis XML', status: 'start' });
+  const xmlFiles = await walk(resolvedRoot, (name) => name.toLowerCase().endsWith(XML_EXT), maxXmlFiles);
+  let xmlStatements = 0;
+  for (const file of xmlFiles) {
+    const text = await readText(file).catch(() => null);
+    if (!text) continue;
+    const relative = normalizeRel(path.relative(resolvedRoot, file));
+    const starts = lineStarts(text);
+    const parsed = parseMyBatisXml(text, relative, starts);
+    if (!parsed.namespace) continue;
+    xmlStatements += parsed.statements ?? 0;
+    for (const node of parsed.nodes) addNode(node);
+    for (const edge of parsed.edges) addEdge(edge);
+
+    const mapperClass = classByFqcn.get(parsed.namespace) ?? (classBySimple.get(parsed.namespace.split('.').pop()) ?? [])[0] ?? null;
+    if (!mapperClass) continue;
+    if (!mapperClass.selected) {
+      mapperClass.selected = true;
+      addNode({
+        id: classNodeId(mapperClass.fqcn),
+        kind: 'class',
+        name: mapperClass.fqcn,
+        file: mapperClass.file,
+        line: mapperClass.line,
+        meta: { stereotype: 'mapper', kind: mapperClass.kind, simpleName: mapperClass.simpleName },
+      });
+      // XML-only mappers bypassed the earlier emission pass; emit their method
+      // nodes now so sql-of edges have a real target.
+      for (const method of mapperClass.methods) {
+        if (method.name === mapperClass.simpleName) continue;
+        addNode({
+          id: methodNodeId(mapperClass.fqcn, method.name, method.line),
+          kind: 'method',
+          name: `${mapperClass.fqcn}#${method.name}`,
+          file: mapperClass.file,
+          line: method.line,
+          meta: {
+            stereotype: 'mapper',
+            className: mapperClass.simpleName,
+            fqcn: mapperClass.fqcn,
+            params: method.params?.length ?? 0,
+          },
+        });
+        addEdge({
+          from: methodNodeId(mapperClass.fqcn, method.name, method.line),
+          to: classNodeId(mapperClass.fqcn),
+          kind: 'member-of',
+          confidence: 'high',
+          reason: 'class-member',
+          file: mapperClass.file,
+          line: method.line,
+        });
+      }
+    }
+    for (const node of parsed.nodes.filter((item) => item.kind === 'sql')) {
+      const statementId = node.meta?.statementId;
+      const method = mapperClass.methods.find((item) => item.name === statementId);
+      if (method) {
+        addEdge({
+          from: methodNodeId(mapperClass.fqcn, method.name, method.line),
+          to: node.id,
+          kind: 'sql-of',
+          confidence: 'high',
+          reason: 'mybatis-xml',
+          file: relative,
+          line: node.line,
+        });
+      }
+    }
+  }
+
+  onProgress?.({ label: 'Java 索引完成', status: 'done' });
+  return {
+    nodes,
+    edges,
+    stats: {
+      javaFiles: javaFiles.length,
+      xmlFiles: xmlFiles.length,
+      classes: allClasses.filter((cls) => cls.selected).length,
+      methods: methodCount,
+      endpoints: endpointCount,
+      xmlStatements,
+    },
+    warnings,
+  };
+}

@@ -105,6 +105,16 @@ export function buildReport(result) {
         }
       : null,
     durationMs: result.meta?.durationMs ?? 0,
+    graph: result.meta?.graph
+      ? {
+          available: Boolean(result.meta.graph.available),
+          status: result.meta.graph.status ?? null,
+          stale: Boolean(result.meta.graph.stale),
+          nodes: result.meta.graph.summary?.nodes ?? null,
+          edges: result.meta.graph.summary?.edges ?? null,
+          note: result.meta.graph.note ? scrubText(result.meta.graph.note) : null,
+        }
+      : null,
     conclusion: scrubText(agent.conclusion ?? ''),
     rejectedHypotheses: (Array.isArray(agent.rejectedHypotheses) ? agent.rejectedHypotheses : [])
       .slice(0, 5)
@@ -468,6 +478,18 @@ export function renderMarkdown(report) {
       lines.push('');
     });
   }
+  if (report.graph) {
+    const graph = report.graph;
+    lines.push(
+      '',
+      '## 代码图谱',
+      '',
+      `- 状态：${graph.available ? (graph.status === 'built' ? '首次自动生成' : '已复用') : '不可用'}${graph.stale ? '（源码可能有更新）' : ''}`,
+      ...(graph.nodes != null ? [`- 规模：${graph.nodes} 节点 / ${graph.edges ?? 0} 边`] : []),
+      ...(graph.note ? [`- 说明：${graph.note}`] : []),
+    );
+  }
+
   if (report.fixes.length > 0) {
     lines.push('', '## 修复建议', '', ...report.fixes.map((fix) => `- ${fix}`));
   }

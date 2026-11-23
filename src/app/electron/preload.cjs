@@ -17,6 +17,7 @@ const CHANNELS = new Set([
   'dc:followup',
   'dc:profiles',
   'dc:memory',
+  'dc:graph',
 ]);
 
 const EVENTS = new Set([
@@ -28,6 +29,9 @@ const EVENTS = new Set([
   'dc:workspace:event',
   'dc:database:open',
   'dc:model:open',
+  'dc:graph:open',
+  'dc:graph:build',
+  'dc:graph:event',
 ]);
 
 contextBridge.exposeInMainWorld('dc', {

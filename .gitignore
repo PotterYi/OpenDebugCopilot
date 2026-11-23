@@ -7,6 +7,7 @@ configs/routing.json
 configs/profiles.json
 configs/databases.json
 configs/agent-auth.json
+configs/code-graph/
 logs/
 *.bundle
 configs/diagnosis-memory.json

@@ -247,6 +247,7 @@ const SYSTEM_PROMPT = `你是 DebugCopilot 的后端问题定位助手。你的�
 26. 结论必须可证伪：在 rejectedHypotheses 中列出本轮认真考虑后排除的备选假设（建议 1-3 条，最多 5 条），每条写清 hypothesis、refutedBy（至少 1 条真实存在的证据引用）和 reason（为什么该证据否定它）。只把“被正面证据否定”的假设列入；仅有证据缺失时不要声称已排除。若确实没有可排除的备选假设，rejectedHypotheses 留空，并在 noRejectedHypothesesReason 中说明原因；不要为了填字段编造假设或引用。
 27. 用户 prompt 中的「工具积累的项目前提」是历史诊断/项目笔记，不是用户本次回答，也不是当前证据。把它当作待验证线索：必须用本次证据复核，不得写入 evidenceRefs，不得仅凭历史前提下结论；与本次回答冲突时并列说明。
 28. 结论必须交代日志关联依据：引用 evidence.logs.correlation 的 strategy/strength；当 strength 为 weak（time-window）时必须明确写“仅按时间窗关联，可能混入其他请求”，不要把弱关联日志当作精确证据。
+29. 需要把请求/页面定位到 Controller、Service、Mapper、SQL 或前端调用点时，优先用 find_endpoints / trace_symbol / find_sql 查本地代码图谱，而不是先扫描全部源码。图谱结果是静态索引：每条关系带 confidence 与 reason；遇到 ambiguous 或 medium/low 时必须用 read_source/search_source 复核。图谱不可用时退回 search_source/read_source，并在 needsMoreInfo 中说明。
 
 # 工具边界（先看这里，不要试探）
 - 工具职责、可用参数和取回方式见各自 description。
@@ -273,6 +274,54 @@ const FOLLOWUP_SYSTEM_PROMPT = `你是 DebugCopilot 的诊断助手，正在和�
 16. 追问若重新定位了根因，必须同步更新 rejectedHypotheses（排除的备选假设 + 真实存在的否定证据 + 理由）；若只是解释、评估或修改建议，且没有重新定位根因，rejectedHypotheses 留空并在 noRejectedHypothesesReason 中说明“本轮为追问解释，未重新定位根因”。不要输出不存在的证据引用。
 17. 上一轮快照中的 memory 是当时注入的项目前提，不是当前证据，也不是用户本次回答；可用它理解上下文，但不得当作 evidenceRefs，冲突时以当前证据为准。
 18. 上一轮的 logs.correlation 只说明当时的关联档位；引用旧日志时说明关联强度，weak/time-window 需保留“可能混入其他请求”的限定。`;
+
+const GRAPH_SYSTEM_PROMPT = `你是 DebugCopilot 的代码图谱构建助手。静态索引已经生成了一份“请求 → Controller → Service → Mapper → MyBatis SQL/表 + 前端 API 调用点”的图谱。
+
+你的任务不是修改源码，而是复核静态索引中无法确定或缺失的高置信度关系，并通过 graph_upsert 补充到图谱中。
+
+规则：
+1. 先用 find_endpoints / trace_symbol / find_sql 查看已有节点和关系；只在确实缺失或明显可补全时工作，不要重复添加已有边。
+2. 只补充能在源码中直接看到证据的关系；读取/搜索源码用 read_source / search_source，必须给出相对路径和行号。
+3. 静态索引已经覆盖：Spring 注解 endpoint、类级路径、字段/构造器注入、按类型的 Service/Mapper 调用、MyBatis XML statement 与表、前端 fetch/axios/request 调用点。
+4. 不确定时不要猜：同一方法名有多个重载/多个同名类时，保留 ambiguous，不要强行连边。
+5. graph_upsert 只允许新增节点/边，不允许修改或删除现有内容；新增边必须引用已存在的节点 id，或同时新增节点。
+6. 新增边必须带 confidence（high/medium/low）、reason 和 file+line 证据；没有证据的边不要添加。
+7. 不要输出源码正文、SQL 正文、密码、Token；只输出路径、符号、行号和表名。
+8. 不修改任何源码文件；所有工作通过工具完成。
+9. 使用中文输出 JSON Schema 结果。`;
+
+const GRAPH_RESULT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['conclusion', 'needsMoreInfo'],
+  properties: {
+    conclusion: { type: 'string' },
+    addedNodes: { type: 'number', minimum: 0 },
+    addedEdges: { type: 'number', minimum: 0 },
+    needsMoreInfo: { type: 'array', items: { type: 'string' } },
+  },
+};
+
+export function buildGraphPrompt(context = {}) {
+  const pack = JSON.stringify(redactValue({
+    roots: context.roots ?? null,
+    summary: context.summary ?? null,
+    guidance: context.guidance ?? null,
+    task: '复核并补充高置信度图谱关系',
+  }), null, 2);
+  return [
+    '# 当前代码图谱',
+    '```json',
+    pack.length > 30_000 ? `${pack.slice(0, 30_000)}\n… (truncated)` : pack,
+    '```',
+    '',
+    '# 任务',
+    '1. 用 find_endpoints / trace_symbol / find_sql 抽查 Controller→Service→Mapper→SQL 链路和前端调用点。',
+    '2. 对静态索引缺失但源码可直接证明的关系，用 read_source/search_source 复核后调用 graph_upsert 补充。',
+    '3. 已存在的关系不要重复添加；没有 file:line 证据的关系不要添加。',
+    '4. 输出 conclusion（补充了什么/为什么没补充）与 needsMoreInfo。',
+  ].join('\n');
+}
 
 /** Build a system prompt array with a static cacheable prefix. */
 export function buildCachedSystemPrompt(staticPrompt, dynamicSuffix, boundary = '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__') {
@@ -444,6 +493,7 @@ function sanitizeEvidence(evidence) {
     frontend: evidence.frontend,
     extraSources: evidence.extraSources,
     element: evidence.element,
+    graph: evidence.graph,
   };
 }
 
@@ -924,6 +974,45 @@ export function buildToolShapes(z) {
       includeClasspath: z.boolean().optional(),
       verbose: z.boolean().optional(),
     },
+    find_endpoints: {
+      method: z.string().optional(),
+      path: z.string().optional(),
+      keyword: z.string().optional(),
+      limit: z.number().int().min(1).max(20).optional(),
+    },
+    trace_symbol: {
+      file: z.string().optional(),
+      symbol: z.string().optional(),
+      className: z.string().optional(),
+      method: z.string().optional(),
+      limit: z.number().int().min(1).max(20).optional(),
+    },
+    find_sql: {
+      table: z.string().optional(),
+      mapper: z.string().optional(),
+      statement: z.string().optional(),
+      limit: z.number().int().min(1).max(30).optional(),
+    },
+    graph_upsert: {
+      nodes: z.array(z.object({
+        id: z.string(),
+        kind: z.enum(['endpoint', 'class', 'method', 'sql', 'table', 'file', 'api-call']),
+        name: z.string().optional(),
+        file: z.string().optional(),
+        line: z.number().int().min(1).optional(),
+        meta: z.record(z.string(), z.any()).optional(),
+      })).optional(),
+      edges: z.array(z.object({
+        from: z.string(),
+        to: z.string(),
+        kind: z.enum(['handled-by', 'calls', 'sql-of', 'reads', 'writes', 'http-calls', 'imports', 'defines', 'member-of', 'implements']),
+        confidence: z.enum(['high', 'medium', 'low']).optional(),
+        reason: z.string().optional(),
+        file: z.string().optional(),
+        line: z.number().int().min(1).optional(),
+        meta: z.record(z.string(), z.any()).optional(),
+      })).optional(),
+    },
   };
 }
 
@@ -1130,7 +1219,8 @@ export function createClaudeAgent({
   return {
     id: 'claude',
     configureScope,
-    async diagnose({ question, evidence, tools, budget, memory = null, onToolUse = null }) {
+    async diagnose({ question, evidence, tools, budget, memory = null, onToolUse = null, task = 'diagnose' }) {
+      const graphTask = task === 'graph';
       const {
         query,
         tool,
@@ -1169,14 +1259,16 @@ export function createClaudeAgent({
       });
 
       const turnLimit = budget?.maxTurns ?? budget?.maxRounds ?? maxTurns;
-      const dynamicSystemSuffix = `${turnLimitNote(turnLimit)}${scope.systemPromptSuffix}${modeSuffix}${validationStrategyPrompt(scope.toolMode)}`;
+      const dynamicSystemSuffix = graphTask
+        ? `${turnLimitNote(turnLimit)}\n\n本轮只读，不得修改源码；仅通过图谱工具补充有 file:line 证据的关系。`
+        : `${turnLimitNote(turnLimit)}${scope.systemPromptSuffix}${modeSuffix}${validationStrategyPrompt(scope.toolMode)}`;
       const systemPrompt = buildCachedSystemPrompt(
-        SYSTEM_PROMPT,
+        graphTask ? GRAPH_SYSTEM_PROMPT : SYSTEM_PROMPT,
         dynamicSystemSuffix,
         SYSTEM_PROMPT_DYNAMIC_BOUNDARY ?? '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__',
       );
       const session = query({
-        prompt: buildPrompt(question, evidence, memory),
+        prompt: graphTask ? buildGraphPrompt(evidence) : buildPrompt(question, evidence, memory),
         options: {
           tools: builtinTools,
           mcpServers: { debugcopilot: server },
@@ -1192,7 +1284,7 @@ export function createClaudeAgent({
           ...(Number.isFinite(turnLimit) && turnLimit > 0 ? { maxTurns: Math.floor(turnLimit) } : {}),
           ...(maxBudgetUsd ? { maxBudgetUsd } : {}),
           systemPrompt,
-          outputFormat: { type: 'json_schema', schema: RESULT_SCHEMA },
+          outputFormat: { type: 'json_schema', schema: graphTask ? GRAPH_RESULT_SCHEMA : RESULT_SCHEMA },
           ...(model ? { model } : {}),
           cwd: scope.cwd,
         },

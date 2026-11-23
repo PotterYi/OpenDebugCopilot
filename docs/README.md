@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.32 |
+| 文档版本 | v1.33 |
 | 更新日期 | 2026-11-18 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -32,6 +32,7 @@
 | 12 | [12-M2验收清单.md](./12-M2验收清单.md) | 自动化验收结果、真实鼠标手工步骤与正向判据、已知限制、验收记录 | 70 |
 | 13 | [13-M2打包评估.md](./13-M2打包评估.md) | M2 打包结论、electron-builder 草案、体积/网络风险、M3 落地步骤 | 81 |
 | 14 | [14-RuoYi靶场部署.md](./14-RuoYi靶场部署.md) | 本地 RuoYi 靶场：选型、Docker/MySQL/Redis、前后端启动、DebugCopilot 配置、验证结果与注意事项 | 219 |
+| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱 P0：模型、静态索引范围、缓存、诊断工具、Agent 更新、UI 入口、验证与限制 | 157 |
 
 ## 2. 按问题找文档
 
@@ -52,6 +53,7 @@
 | 怎么验收桌面版、手工要做什么 | 12 |
 | 打包安装包怎么做、有什么风险 | 13 |
 | 怎么部署本地测试靶场 | 14 |
+| 代码图谱怎么建、怎么查、有什么限制 | 15 |
 | DEMO 到底是怎么实现的、和设计有什么出入 | 08 |
 
 ## 3. 工程规则（摘要）
@@ -77,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.33 | 2026-11-23 | 代码图谱 P0：新增 `src/graph/` 静态索引（Spring MVC、接口实现、MyBatis XML、前端 fetch/axios/request）、`configs/code-graph/` 缓存、首次诊断自动建图、`find_endpoints`/`trace_symbol`/`find_sql` 工具、Electron“图谱”菜单与查看器、Agent 证据校验更新；RuoYi 实测 2251 节点 / 3738 边、示例链路直达 `sys_user`。详见 15 |
 | v1.32 | 2026-11-18 | 跨栈证据扩展：`inspect_build_model` 支持 Gradle/前端 package-lock/node_modules 过期判定与 root=frontend；`runtime_facts` 增加 environment（Linux only）；源码读取增加 UTF-8 失败后的 GBK 回退；3 个新增测试，全量 435 个测试通过 |
 | v1.31 | 2026-11-18 | 运行时事实禁读前缀：默认拒绝凭据/许可证/内网类键，`workspace.runtimeFacts.denyPrefixes` 可追加；命中返回 `denied:true`、不返回值/指纹，sampleKeys/groups/通配/diff 均过滤；选择器不可绕过；全量 432 个测试通过 |
 | v1.30 | 2026-11-18 | 工具面收敛：`list_java_processes` 改为 `list_processes` 的 Java 兼容视图（mainClass/launchedAsJar）；`read`/`query_result` 保持语义分离但统一分页边界；跨工具路由下沉到 tool description，系统提示只留短兜底；全量 432 个测试通过 |

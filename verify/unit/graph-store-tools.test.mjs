@@ -1,0 +1,229 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { ensureGraphForDiagnosis, loadWorkspaceGraph } from '../../src/graph/build.mjs';
+import { describeGraph, graphKey, graphStaleInfo, loadGraph, saveGraph } from '../../src/graph/store.mjs';
+import { assembleGraph } from '../../src/graph/schema.mjs';
+import { createTools, toolSpecs } from '../../src/tools/index.mjs';
+import { tempDir } from './tmp.mjs';
+
+const TMP = tempDir('graph-store-tools-test');
+
+async function write(root, relative, text) {
+  const file = path.join(root, relative);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text, 'utf8');
+}
+
+async function fixture() {
+  const backend = path.join(TMP, 'backend');
+  const frontend = path.join(TMP, 'frontend');
+  await write(backend, 'src/main/java/com/demo/UserController.java', `package com.demo;
+import com.demo.service.UserService;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/system/user")
+public class UserController {
+    private final UserService userService;
+    public UserController(UserService userService) { this.userService = userService; }
+    @GetMapping("/list") public Object list() { return userService.list("x"); }
+}
+`);
+  await write(backend, 'src/main/java/com/demo/service/UserService.java', `package com.demo.service;
+public interface UserService { Object list(String name); }
+`);
+  await write(backend, 'src/main/java/com/demo/service/UserServiceImpl.java', `package com.demo.service;
+import com.demo.mapper.UserMapper;
+import org.springframework.stereotype.Service;
+@Service
+public class UserServiceImpl implements UserService {
+    private final UserMapper userMapper;
+    public UserServiceImpl(UserMapper userMapper) { this.userMapper = userMapper; }
+    public Object list(String name) { return userMapper.selectUserList(name); }
+}
+`);
+  await write(backend, 'src/main/java/com/demo/mapper/UserMapper.java', `package com.demo.mapper;
+public interface UserMapper { Object selectUserList(String name); }
+`);
+  await write(backend, 'src/main/resources/mapper/UserMapper.xml', `<mapper namespace="com.demo.mapper.UserMapper">
+  <select id="selectUserList">select id from sys_user</select>
+</mapper>
+`);
+  await write(frontend, 'src/api/user.js', `export function listUser() { return axios.get('/system/user/list') }\n`);
+  return { backend, frontend };
+}
+
+test('ensureGraphForDiagnosis builds once then reuses, and stores under the graph key', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs');
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+
+  const built = await ensureGraphForDiagnosis({ graphsDir, roots });
+  assert.equal(built.available, true);
+  assert.equal(built.status, 'built');
+  assert.ok(built.graph.summary.nodes > 0);
+  const files = await readdir(graphsDir);
+  assert.deepEqual(files, [`${graphKey(roots)}.json`]);
+
+  const reused = await ensureGraphForDiagnosis({ graphsDir, roots });
+  assert.equal(reused.status, 'reused');
+  assert.equal(reused.graph.summary.nodes, built.graph.summary.nodes);
+
+  const loaded = await loadWorkspaceGraph({ graphsDir, roots });
+  assert.equal(loaded.available, true);
+  assert.equal(loaded.status, 'reused');
+  assert.equal(loaded.graph.nodes.length, built.graph.summary.nodes);
+
+  const info = describeGraph(loaded);
+  assert.equal(info.available, true);
+  assert.equal(info.summary.nodes, built.graph.summary.nodes);
+  assert.equal(info.graph, undefined);
+  assert.equal(typeof info.path, 'string');assert.match(info.path, /\.json$/);
+});
+
+test('graphStaleInfo detects changed roots and newer source directories', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-stale');
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  const built = await ensureGraphForDiagnosis({ graphsDir, roots });
+
+  const changedRoots = await graphStaleInfo(built.graph, { backendRoot: backend, frontendRoot: null });
+  assert.equal(changedRoots.stale, true);
+  assert.ok(changedRoots.reasons.includes('frontend-root-changed'));
+
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await writeFile(path.join(backend, 'NewFile.java'), 'class NewFile {}', 'utf8');
+  const dirStat = await stat(backend);
+  assert.ok(dirStat.mtimeMs > Date.parse(built.graph.generatedAt) + 1000);
+  const touched = await graphStaleInfo(built.graph, roots);
+  assert.ok(touched.reasons.some((reason) => reason.endsWith('-root-modified')));
+});
+
+test('saveGraph rejects edges pointing at missing nodes', async () => {
+  const graph = assembleGraph([], [], { roots: { backendRoot: TMP } });
+  graph.nodes.push({ id: 'a', kind: 'class', name: 'A' });
+  graph.edges.push({ from: 'a', to: 'missing', kind: 'calls', confidence: 'high', reason: 'static' });
+  await assert.rejects(() => saveGraph(path.join(TMP, 'graphs-invalid'), graph), /missing node/);
+});
+
+test('exposes graph tools only when a graph is available and returns compact chains', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-tools');
+  const runDir = path.join(TMP, 'run');
+  await mkdir(runDir, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  const built = await ensureGraphForDiagnosis({ graphsDir, roots });
+
+  const withoutGraph = toolSpecs({});
+  assert.equal(withoutGraph.some((spec) => spec.name === 'find_endpoints'), false);
+
+  const tools = createTools({
+    scenario: {
+      logfiles: [],
+      parser: { preset: 'auto' },
+      source: { root: backend },
+      frontendSourceRoot: frontend,
+      window: { beforeMs: 1000, afterMs: 1000 },
+      dir: TMP,
+    },
+    anchor: Date.now(),
+    runDir,
+    logfiles: [],
+    sourceRoot: backend,
+    frontendSourceRoot: frontend,
+    graph: built.graph,
+    toolMode: 'readonly',
+    window: { beforeMs: 1000, afterMs: 1000 },
+  });
+  assert.ok(tools.specs.some((spec) => spec.name === 'trace_symbol'));
+
+  const endpoints = await tools.tools.find_endpoints({ method: 'GET', path: '/system/user/list' });
+  assert.equal(endpoints.count, 1);
+  assert.equal(endpoints.items[0].handler.name, 'com.demo.UserController#list');
+
+  const traced = await tools.tools.trace_symbol({ className: 'UserController', method: 'list' });
+  assert.equal(traced.found, true);
+  assert.ok(traced.items[0].forward.some((item) => item.node.kind === 'sql'));
+
+  const sql = await tools.tools.find_sql({ table: 'sys_user' });
+  assert.equal(sql.count, 1);
+
+  const empty = await tools.tools.trace_symbol({});
+  assert.equal(empty.error, true);
+  assert.equal(empty.code, 'GRAPH_QUERY_REQUIRED');
+});
+
+test('a corrupt cache is rebuilt instead of blocking diagnosis', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-corrupt');
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  await mkdir(graphsDir, { recursive: true });
+  await writeFile(path.join(graphsDir, `${graphKey(roots)}.json`), '{not json', 'utf8');
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const result = await ensureGraphForDiagnosis({ graphsDir, roots });
+  assert.equal(result.available, true);
+  assert.equal(result.status, 'built');
+  const text = await readFile(path.join(graphsDir, `${graphKey(roots)}.json`), 'utf8');
+  assert.match(text, /"nodes"/);
+});
+
+test('agent build keeps the static graph and applies only evidence-backed patches', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-agent');
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const { buildGraphWithAgent } = await import('../../src/graph/agent-build.mjs');
+
+  let patchResult = null;
+  let rejectedResult = null;
+  const agent = {
+    id: 'fake-graph-agent',
+    async diagnose({ tools }) {
+      patchResult = await tools.tools.graph_upsert({
+        nodes: [{
+          id: 'java:com.demo.Extra',
+          kind: 'class',
+          name: 'com.demo.Extra',
+          file: 'src/main/java/com/demo/Extra.java',
+          line: 3,
+        }],
+        edges: [{
+          from: 'java:com.demo.Extra',
+          to: 'java:com.demo.UserController',
+          kind: 'calls',
+          confidence: 'high',
+          reason: 'agent-evidence',
+          file: 'src/main/java/com/demo/Extra.java',
+          line: 4,
+        }],
+      });
+      rejectedResult = await tools.tools.graph_upsert({
+        edges: [{
+          from: 'java:com.demo.Extra',
+          to: 'java:com.demo.UserController',
+          kind: 'calls',
+          reason: 'agent-evidence',
+        }],
+      });
+      return { conclusion: '补充了 1 个类节点', needsMoreInfo: [], usage: { numTurns: 2 } };
+    },
+  };
+
+  const result = await buildGraphWithAgent({ graphsDir, roots, agent });
+  assert.equal(result.available, true);
+  assert.equal(result.agent.ok, true);
+  assert.equal(patchResult.addedNodes, 1);
+  assert.equal(patchResult.addedEdges, 1);
+  assert.equal(rejectedResult.addedEdges, 0);
+  assert.ok(rejectedResult.rejected.some((item) => item.reason === 'evidence-required'));
+  assert.equal(result.graph.meta.agent.addedNodes, 1);
+
+  const loaded = await loadGraph(graphsDir, roots);
+  assert.equal(loaded.found, true);
+  assert.ok(loaded.graph.nodes.some((node) => node.id === 'java:com.demo.Extra'));
+  assert.equal(loaded.graph.meta.agent.conclusion, '补充了 1 个类节点');
+});

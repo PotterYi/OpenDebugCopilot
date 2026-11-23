@@ -54,6 +54,7 @@ import { createMockAgent } from '../agent/mock.mjs';
 import { buildReport, renderMarkdown } from '../report/report.mjs';
 import { createRunLog } from './run-log.mjs';
 import { evaluateRecheck } from './recheck.mjs';
+import { ensureGraphForDiagnosis, summarizeGraphEvidence } from '../graph/build.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -336,6 +337,7 @@ async function diagnoseWithFired({
   verifyCommand = '',
   workspace = {},
   sandbox = false,
+  graphsDir = null,
   element = null,
   memory = null,
   onMemory = null,
@@ -373,6 +375,9 @@ async function diagnoseWithFired({
     git_diff: '查看代码变更',
     maven_dependencies: '分析 Maven 依赖',
     runtime_classpath: '对比运行 classpath',
+    find_endpoints: '查询接口图谱',
+    trace_symbol: '追踪代码链路',
+    find_sql: '查找 SQL 映射',
     query_db: '查询数据库',
     write_db: '写入数据库',
     run_command: '运行编译/测试',
@@ -448,6 +453,45 @@ async function diagnoseWithFired({
   });
   progress('source', '读取后端/前端源码', 'done');
   progress('prepare', '整理请求与证据', 'done');
+
+  let graphBundle = null;
+  const graphRoots = {
+    backendRoot: paths.sourceRoot ?? null,
+    frontendRoot: frontendFixRoot ?? null,
+  };
+  if (graphsDir && (graphRoots.backendRoot || graphRoots.frontendRoot)) {
+    progress('graph', '检查代码图谱', 'start');
+    graphBundle = await ensureGraphForDiagnosis({
+      graphsDir,
+      roots: graphRoots,
+      onProgress: (event) => progress(
+        'graph',
+        event?.label ?? '生成代码图谱',
+        event?.status ?? 'start',
+        event?.detail ?? null,
+      ),
+    });
+    if (graphBundle?.available) {
+      const summary = graphBundle.graph?.summary ?? {};
+      progress(
+        'graph',
+        graphBundle.status === 'built' ? '首次诊断已自动生成代码图谱' : '已复用代码图谱',
+        'done',
+        `${summary.nodes ?? 0} 节点 / ${summary.edges ?? 0} 边${graphBundle.stale ? '（源码可能有更新）' : ''}`,
+      );
+      await runLog.info(
+        `graph status=${graphBundle.status} nodes=${summary.nodes ?? 0} edges=${summary.edges ?? 0}`
+        + ` stale=${Boolean(graphBundle.stale)} path=${graphBundle.path ?? '-'}`,
+      );
+    } else {
+      progress('graph', '代码图谱不可用，本次使用源码搜索', 'error', graphBundle?.note ?? null);
+      await runLog.warn(`graph unavailable: ${graphBundle?.note ?? graphBundle?.error ?? 'unknown'}`);
+    }
+  }
+  const graphEvidence = graphBundle
+    ? summarizeGraphEvidence(graphBundle)
+    : { available: false, status: graphsDir ? 'missing' : 'disabled', summary: null, note: null };
+
   if (databaseNotice) {
     progress('database', '数据库不可用，改用源码与日志分析', 'error', databaseNotice);
   }
@@ -590,6 +634,7 @@ async function diagnoseWithFired({
     approveWrite,
     databaseConnect,
     runCommand: sandboxRunCommand,
+    graph: graphBundle?.available ? graphBundle.graph : null,
     toolMode: toolMode === 'full' ? 'full' : (sandboxRunCommand ? 'sandbox' : 'readonly'),
     buildProbeRoot: resolveBuildProbeRoot({
       sourceRoot: paths.sourceRoot,
@@ -677,6 +722,7 @@ async function diagnoseWithFired({
       configured: scenario.extraSourcesConfigured ?? extraSourceRoots.map(({ id, label }) => ({ id, label })),
       authorized: extraSourceRoots.length > 0,
     },
+    graph: graphEvidence,
   };
 
   await runLog.info(`agent=${agent.id} mode=${agent.id === 'mock' ? 'mock' : 'live'}`);
@@ -1558,6 +1604,7 @@ async function diagnoseWithFired({
             noteCount: 0,
             used: [],
           },
+      graph: graphEvidence,
       // Needed by 2b apply/undo to re-resolve fix files safely.
       fixRoots: {
         sourceRoot: paths.sourceRoot ?? null,
@@ -1676,6 +1723,7 @@ export async function runDiagnosis(scenario, options = {}) {
     sandbox = false,
     memory = null,
     onMemory = null,
+    graphsDir = null,
     onProgress = () => {},
   } = options;
 
@@ -1729,6 +1777,7 @@ export async function runDiagnosis(scenario, options = {}) {
     sandbox,
     memory,
     onMemory,
+    graphsDir,
     onProgress,
   });
 
@@ -1775,6 +1824,7 @@ export async function runCaptureDiagnosis(observation, options = {}) {
     sandbox = false,
     memory = null,
     onMemory = null,
+    graphsDir = null,
     onProgress = () => {},
   } = options;
 
@@ -1883,6 +1933,7 @@ export async function runCaptureDiagnosis(observation, options = {}) {
     sandbox,
     memory,
     onMemory,
+    graphsDir,
     onProgress,
   });
 }
@@ -1920,6 +1971,7 @@ export async function runElementDiagnosis(element, options = {}) {
     sandbox = false,
     memory = null,
     onMemory = null,
+    graphsDir = null,
     onProgress = () => {},
   } = options;
 
@@ -2051,6 +2103,7 @@ export async function runElementDiagnosis(element, options = {}) {
     sandbox,
     memory,
     onMemory,
+    graphsDir,
     element: elementForRun,
     onProgress,
   });

@@ -19,12 +19,13 @@ import { MAX_TOTAL_ITEMS, listEnvelope, pageArgs, pageItems } from '../core/list
 import { boundaryGuidance, createDenialTracker } from './guidance.mjs';
 import { redactSecrets, redactValue } from '../core/redact.mjs';
 import { MAX_TOOL_RESULT_BYTES } from '../core/tool-limits.mjs';
+import { findEndpoints, findSql, traceSymbol } from '../graph/query.mjs';
 
 const DEFAULT_MAX_RESULT_BYTES = MAX_TOOL_RESULT_BYTES;
 const DEFAULT_READ_LINES = 200;
 
 /** Tool definitions exposed to the agent (MCP-shaped). */
-export function toolSpecs({ databases = [], runCommand = null } = {}) {
+export function toolSpecs({ databases = [], runCommand = null, graph = null } = {}) {
   return [
     {
       name: 'get_logs',
@@ -352,6 +353,49 @@ export function toolSpecs({ databases = [], runCommand = null } = {}) {
           },
         }]
       : []),
+    ...(graph
+      ? [{
+          name: 'find_endpoints',
+          description: 'Query the local code graph for Spring MVC endpoints by HTTP method, URL path or keyword. Returns top candidates with controller file:line, confidence/reason, frontend call sites and the downstream service/mapper/SQL chain. Prefer this over scanning all source when you already have a request method/path.',
+          input_schema: {
+            type: 'object',
+            properties: {
+              method: { type: 'string' },
+              path: { type: 'string' },
+              keyword: { type: 'string' },
+              limit: { type: 'integer', minimum: 1, maximum: 20 },
+            },
+            additionalProperties: false,
+          },
+        }, {
+          name: 'trace_symbol',
+          description: 'Trace a Java class/method, endpoint or SQL symbol in the code graph. Returns forward calls to Service/Mapper/SQL/tables and backward callers/frontend call sites, each with file:line, confidence and reason. Supply one of className+method, file+symbol, or symbol.',
+          input_schema: {
+            type: 'object',
+            properties: {
+              file: { type: 'string' },
+              symbol: { type: 'string' },
+              className: { type: 'string' },
+              method: { type: 'string' },
+              limit: { type: 'integer', minimum: 1, maximum: 20 },
+            },
+            additionalProperties: false,
+          },
+        }, {
+          name: 'find_sql',
+          description: 'Find MyBatis XML statements and tables in the code graph by table name, mapper namespace/class or statement id. Returns statement type, file:line, tables and the mapper method. Use query_db only when you need actual rows; find_sql is static metadata.',
+          input_schema: {
+            type: 'object',
+            properties: {
+              table: { type: 'string' },
+              mapper: { type: 'string' },
+              statement: { type: 'string' },
+              limit: { type: 'integer', minimum: 1, maximum: 30 },
+            },
+            additionalProperties: false,
+          },
+        }]
+      : []),
   ];
 }
 
@@ -397,6 +441,7 @@ export function createTools({
   frontendProjectRoot = null,
   runtimeFactsConfig = {},
   window,
+  graph = null,
   limitBytes = DEFAULT_MAX_RESULT_BYTES,
   onCall = null,
 }) {
@@ -1086,6 +1131,47 @@ export function createTools({
       };
     }, args),
 
+    ...(graph
+      ? {
+          find_endpoints: (args = {}) => safe('find_endpoints', async () => {
+            const result = findEndpoints(graph, {
+              method: args.method,
+              path: args.path,
+              keyword: args.keyword,
+              limit: args.limit,
+            });
+            return spill('find_endpoints', result);
+          }, args),
+
+          trace_symbol: (args = {}) => safe('trace_symbol', async () => {
+            if (!args.file && !args.symbol && !args.className && !args.method) {
+              throw new AppError('GRAPH_QUERY_REQUIRED', 'trace_symbol requires file, symbol, className or method', {
+                exitCode: 2,
+                details: { reason: 'empty-query' },
+              });
+            }
+            const result = traceSymbol(graph, {
+              file: args.file,
+              symbol: args.symbol,
+              className: args.className,
+              method: args.method,
+              limit: args.limit,
+            });
+            return spill('trace_symbol', result);
+          }, args),
+
+          find_sql: (args = {}) => safe('find_sql', async () => {
+            const result = findSql(graph, {
+              table: args.table,
+              mapper: args.mapper,
+              statement: args.statement,
+              limit: args.limit,
+            });
+            return spill('find_sql', result);
+          }, args),
+        }
+      : {}),
+
     query_db: (args = {}) => safe('query_db', async () => {
       const connection = pickDatabase(args.connection);
       try {
@@ -1249,7 +1335,7 @@ export function createTools({
 
   return {
     tools,
-    specs: toolSpecs({ databases: databaseConnections, runCommand }),
+    specs: toolSpecs({ databases: databaseConnections, runCommand, graph }),
     spillDir,
     dbQueryDir,
     dbQueries,

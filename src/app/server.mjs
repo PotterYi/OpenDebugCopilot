@@ -39,7 +39,9 @@ function httpStatusFor(err) {
     'DATABASE_CONFIG_INVALID',
     'DB_SECRET_UNAVAILABLE',
     'PROJECT_MEMORY_UNAVAILABLE',
+    'GRAPH_ACTION_UNKNOWN',
   ].includes(err.code)) return 400;
+  if (err.code === 'GRAPH_AGENT_UNAVAILABLE') return 501;
   if (['RUN_NOT_FOUND', 'PROFILE_NOT_FOUND', 'PROJECT_MEMORY_NOTE_NOT_FOUND'].includes(err.code)) return 404;
   return 500;
 }
@@ -190,6 +192,23 @@ export async function startServer({ service, uiDir, host = '127.0.0.1', port = 7
       if (pathname === '/api/databases/test' && req.method === 'POST') {
         const body = await readJsonBody(req);
         sendJson(res, 200, await service.testDatabase(body?.connection ?? body));
+        return;
+      }
+      if (pathname === '/api/graph' && req.method === 'GET') {
+        sendJson(res, 200, await service.getGraph({ full: url.searchParams.get('full') === '1' }));
+        return;
+      }
+      if (pathname === '/api/graph/build' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (body?.mode === 'agent') {
+          throw new AppError('GRAPH_AGENT_UNAVAILABLE', 'Agent 生成图谱仅桌面版可用；WebUI 可先使用静态索引', { exitCode: 3 });
+        }
+        sendJson(res, 200, await service.buildGraphStatic());
+        return;
+      }
+      if (pathname === '/api/graph/query' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, await service.queryGraph(body?.action ?? 'overview', body ?? {}));
         return;
       }
       if (pathname === '/api/runs' && req.method === 'GET') {

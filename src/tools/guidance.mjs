@@ -21,6 +21,8 @@ export const BOUNDARY_CODES = new Set([
   'MAVEN_ROOT_UNSUPPORTED',
   'MAVEN_OUTPUT_MISSING',
   'MAVEN_OUTPUT_OUT_OF_SCOPE',
+  'GRAPH_QUERY_REQUIRED',
+  'GRAPH_NOT_AVAILABLE',
 ]);
 
 const COMMAND_USAGE = [
@@ -218,6 +220,26 @@ export function boundaryGuidance({ tool, code, details = null } = {}) {
       hint: 'Maven 输出文件不可用；先确认 backend 根下有 pom.xml，再重试一次 maven_dependencies，不要反复执行 dependency:tree。',
       usage: ['maven_dependencies({ root: "backend", includeClasspath: true })'],
       details: { reason: 'maven-output' },
+    };
+  }
+
+  if (code === 'GRAPH_QUERY_REQUIRED') {
+    return {
+      hint: 'trace_symbol 至少需要一个定位条件。先用 find_endpoints 或 search_source 拿到符号，再传 className+method / file+symbol。',
+      usage: [
+        'find_endpoints({ method: "GET", path: "/system/user/list" })',
+        'trace_symbol({ className: "UserController", method: "list" })',
+        'trace_symbol({ file: "src/api/user.js", symbol: "listUser" })',
+      ],
+      details: { reason: 'empty-query' },
+    };
+  }
+
+  if (code === 'GRAPH_NOT_AVAILABLE') {
+    return {
+      hint: '当前工作区没有可用的代码图谱；改用 find_endpoints 不可用时请退回 search_source / read_source。',
+      usage: ['search_source({ keyword: "user/list", root: "backend" })', 'read_source({ target: "..." })'],
+      details: { reason: 'graph-unavailable' },
     };
   }
 

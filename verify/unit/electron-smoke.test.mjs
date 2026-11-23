@@ -174,7 +174,7 @@ test('electron shell boots, captures, routes and diagnoses', {
   assert.match(stdout, /"advancedTogglePresent":true/);
   assert.match(stdout, /"advancedHiddenByDefault":true/);
   assert.match(stdout, /"advancedExpand":true/);
-  assert.match(stdout, /"extraSourceRootsFieldPresent":true,"logParserFieldPresent":true,"modelModalPresent":true,"profileBarPresent":true,"profileModalOpens":true,"logToolbar":\{"row":true,"anchorText":"[^"]+"/);
+  assert.match(stdout, /"extraSourceRootsFieldPresent":true,"logParserFieldPresent":true,"modelModalPresent":true,"graphUiPresent":true,"profileBarPresent":true,"profileModalOpens":true,"logToolbar":\{"row":true,"anchorText":"[^"]+"/);
   assert.match(stdout, /"allowExtraSourcesPresent":true,"allowExtraSourcesDefault":true/);
   assert.match(stdout, /"devServerControlsPresent":true/);
   assert.match(stdout, /"singleDiagnoseButton":true/);
@@ -186,6 +186,8 @@ test('electron shell boots, captures, routes and diagnoses', {
   assert.match(stdout, /"openLogButtonRemoved":true/);
   assert.match(stdout, /"menuHasLog":true/);
   assert.match(stdout, /"menuHasDatabase":true/);
+  assert.match(stdout, /"menuHasGraph":true/);
+  assert.match(stdout, /"graphMenuRightOfModel":true/);
   assert.match(stdout, /"databaseMenuLeftOfModel":true/);
   assert.match(stdout, /"databaseModalOpen":true/);
   assert.equal(smokeResult.databaseUi?.editorOpen, true);

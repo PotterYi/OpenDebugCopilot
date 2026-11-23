@@ -13,7 +13,10 @@
 <body>
   <header class="topbar">
     <div class="brand">DebugCopilot</div>
-    <div id="status" class="status">连接中…</div>
+    <div class="topbar-actions">
+      <button id="graph-open" type="button" class="secondary">图谱</button>
+      <div id="status" class="status">连接中…</div>
+    </div>
   </header>
 
   <div id="workspace-pending" class="workspace-pending" hidden>
@@ -393,6 +396,42 @@
       <p id="workspace-recovery-message" class="message"></p>
       <div class="modal-actions">
         <button id="workspace-recovery-close" type="button" class="secondary">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="graph-modal" class="modal-backdrop" hidden>
+    <div class="modal graph-modal" role="dialog" aria-modal="true" aria-labelledby="graph-modal-title">
+      <div class="graph-modal-head">
+        <h2 id="graph-modal-title">代码图谱</h2>
+        <span id="graph-status" class="muted small">读取中…</span>
+      </div>
+      <p id="graph-summary" class="muted small"></p>
+      <p id="graph-roots" class="muted small"></p>
+      <div class="toolbar">
+        <button id="graph-build-agent" type="button">Agent 生成/更新</button>
+        <button id="graph-build-static" type="button" class="secondary">重新静态索引</button>
+        <button id="graph-refresh" type="button" class="secondary">刷新</button>
+        <button id="graph-close" type="button" class="secondary">关闭</button>
+      </div>
+      <div id="graph-progress" class="diagnose-progress" hidden></div>
+      <div class="graph-search-row">
+        <input id="graph-search" class="url-input" placeholder="搜索接口路径、类名、方法、文件或 SQL…" />
+        <select id="graph-kind-filter" title="节点类型">
+          <option value="">全部类型</option>
+          <option value="endpoint">接口</option>
+          <option value="class">类</option>
+          <option value="method">方法</option>
+          <option value="sql">SQL</option>
+          <option value="table">表</option>
+          <option value="file">前端文件</option>
+          <option value="api-call">前端调用点</option>
+        </select>
+        <button id="graph-search-button" type="button" class="secondary">搜索</button>
+      </div>
+      <div class="graph-layout">
+        <ul id="graph-results" class="graph-results"></ul>
+        <div id="graph-detail" class="graph-detail">选择左侧节点查看关系</div>
       </div>
     </div>
   </div>

@@ -1,0 +1,475 @@
+import { normalizeRoutePath, summarizeGraph } from './schema.mjs';
+
+const CACHE = new WeakMap();
+const CHAIN_EDGE_KINDS = new Set(['handled-by', 'calls', 'implements', 'sql-of', 'reads', 'writes']);
+
+function escapeRe(text) {
+  return String(text ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function routeToRegex(route) {
+  return new RegExp(`^${String(route)
+    .split('/')
+    .map((segment) => (segment.startsWith(':') ? '[^/]+' : escapeRe(segment)))
+    .join('/')}$`, 'i');
+}
+
+export function buildGraphIndex(graph = {}) {
+  const nodesById = new Map();
+  const outgoing = new Map();
+  const incoming = new Map();
+  for (const node of graph.nodes ?? []) nodesById.set(node.id, node);
+  for (const edge of graph.edges ?? []) {
+    if (!outgoing.has(edge.from)) outgoing.set(edge.from, []);
+    outgoing.get(edge.from).push(edge);
+    if (!incoming.has(edge.to)) incoming.set(edge.to, []);
+    incoming.get(edge.to).push(edge);
+  }
+  const endpoints = (graph.nodes ?? []).filter((node) => node.kind === 'endpoint');
+  const classesBySimple = new Map();
+  const methodsByName = new Map();
+  const nodesByFile = new Map();
+  for (const node of graph.nodes ?? []) {
+    if (node.file) {
+      if (!nodesByFile.has(node.file)) nodesByFile.set(node.file, []);
+      nodesByFile.get(node.file).push(node);
+    }
+    if (node.kind === 'class') {
+      const simple = node.meta?.simpleName ?? node.name.split('.').pop();
+      if (!classesBySimple.has(simple)) classesBySimple.set(simple, []);
+      classesBySimple.get(simple).push(node);
+    }
+    if (node.kind === 'method') {
+      const name = node.name.includes('#') ? node.name.split('#').pop().replace(/@L\d+$/, '') : node.name;
+      if (!methodsByName.has(name)) methodsByName.set(name, []);
+      methodsByName.get(name).push(node);
+    }
+  }
+  return {
+    graph,
+    nodesById,
+    outgoing,
+    incoming,
+    endpoints,
+    classesBySimple,
+    methodsByName,
+    nodesByFile,
+  };
+}
+
+function indexOf(graph) {
+  let cached = CACHE.get(graph);
+  if (!cached) {
+    cached = buildGraphIndex(graph);
+    CACHE.set(graph, cached);
+  }
+  return cached;
+}
+
+function pickMeta(node) {
+  const meta = node.meta ?? {};
+  const out = {};
+  for (const key of ['stereotype', 'http', 'path', 'controller', 'handler', 'tables', 'namespace', 'statementId', 'statementType', 'method', 'raw', 'language']) {
+    if (meta[key] !== undefined) out[key] = meta[key];
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function compactNode(node) {
+  if (!node) return null;
+  return {
+    id: node.id,
+    kind: node.kind,
+    name: node.name,
+    ...(node.file ? { file: node.file } : {}),
+    ...(node.line ? { line: node.line } : {}),
+    ...(pickMeta(node) ? { meta: pickMeta(node) } : {}),
+  };
+}
+
+function compactEdge(edge) {
+  return {
+    from: edge.from,
+    to: edge.to,
+    kind: edge.kind,
+    confidence: edge.confidence,
+    reason: edge.reason,
+    ...(edge.file ? { file: edge.file } : {}),
+    ...(edge.line ? { line: edge.line } : {}),
+    ...(edge.meta ? { meta: edge.meta } : {}),
+  };
+}
+
+function endpointShape(index, node) {
+  const incoming = index.incoming.get(node.id) ?? [];
+  const outgoing = index.outgoing.get(node.id) ?? [];
+  const handlerEdge = outgoing.find((edge) => edge.kind === 'handled-by');
+  const handler = handlerEdge ? index.nodesById.get(handlerEdge.to) : null;
+  const callers = incoming
+    .filter((edge) => edge.kind === 'http-calls')
+    .map((edge) => {
+      const caller = index.nodesById.get(edge.from);
+      if (!caller) return null;
+      return {
+        file: caller.file,
+        line: caller.line,
+        method: caller.meta?.method ?? null,
+        path: caller.meta?.path ?? null,
+        raw: caller.meta?.raw ?? null,
+        confidence: edge.confidence,
+        reason: edge.reason,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 5);
+  return {
+    id: node.id,
+    method: node.meta?.http ?? node.name.split(' ')[0] ?? 'ANY',
+    path: node.meta?.path ?? node.name.split(' ').slice(1).join(' '),
+    controller: node.meta?.controller ?? null,
+    handler: handler
+      ? { id: handler.id, name: handler.name, file: handler.file, line: handler.line }
+      : null,
+    file: node.file ?? null,
+    line: node.line ?? null,
+    frontendCallers: callers,
+    chain: handler ? forwardChain(index, handler.id, { maxDepth: 6, maxNodes: 16 }) : [],
+  };
+}
+
+function forwardChain(index, startId, { maxDepth = 5, maxNodes = 15 } = {}) {
+  const out = [];
+  const seen = new Set([startId]);
+  let frontier = [{ id: startId, depth: 0 }];
+  while (frontier.length > 0 && out.length < maxNodes) {
+    const next = [];
+    for (const item of frontier) {
+      if (item.depth >= maxDepth) continue;
+      for (const edge of index.outgoing.get(item.id) ?? []) {
+        if (!CHAIN_EDGE_KINDS.has(edge.kind)) continue;
+        if (seen.has(edge.to)) continue;
+        seen.add(edge.to);
+        const node = index.nodesById.get(edge.to);
+        if (!node) continue;
+        out.push({
+          node: compactNode(node),
+          edge: compactEdge(edge),
+          depth: item.depth + 1,
+        });
+        next.push({ id: edge.to, depth: item.depth + 1 });
+        if (out.length >= maxNodes) break;
+      }
+      if (out.length >= maxNodes) break;
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+function backwardRefs(index, startId, { maxDepth = 3, maxNodes = 10 } = {}) {
+  const out = [];
+  const seen = new Set([startId]);
+  let frontier = [{ id: startId, depth: 0 }];
+  while (frontier.length > 0 && out.length < maxNodes) {
+    const next = [];
+    for (const item of frontier) {
+      if (item.depth >= maxDepth) continue;
+      for (const edge of index.incoming.get(item.id) ?? []) {
+        if (!['calls', 'handled-by', 'http-calls', 'sql-of', 'defines', 'implements'].includes(edge.kind)) continue;
+        if (seen.has(edge.from)) continue;
+        seen.add(edge.from);
+        const node = index.nodesById.get(edge.from);
+        if (!node) continue;
+        out.push({ node: compactNode(node), edge: compactEdge(edge), depth: item.depth + 1 });
+        next.push({ id: edge.from, depth: item.depth + 1 });
+        if (out.length >= maxNodes) break;
+      }
+      if (out.length >= maxNodes) break;
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+/**
+ * Find Spring endpoints by HTTP method / path / keyword. Matching order:
+ * exact path, proxy-prefix stripped path, parameterised path, path suffix.
+ */
+export function findEndpoints(graph, { method = null, path: rawPath = null, keyword = null, limit = 5 } = {}) {
+  const index = indexOf(graph);
+  const upper = method ? String(method).toUpperCase() : null;
+  const queryPath = rawPath ? normalizeRoutePath(rawPath) : null;
+  const keywordText = String(keyword ?? '').trim().toLowerCase();
+  const scored = [];
+  for (const node of index.endpoints) {
+    const http = String(node.meta?.http ?? 'ANY').toUpperCase();
+    if (upper && http !== upper && http !== 'ANY') continue;
+    const path = String(node.meta?.path ?? '');
+    let score = 1;
+    let match = 'keyword';
+    if (queryPath) {
+      if (path === queryPath) {
+        score = 100;
+        match = 'exact-path';
+      } else if (queryPath.endsWith(path) && queryPath.length > path.length) {
+        score = 60;
+        match = 'path-suffix';
+      } else if (path.includes(':') && routeToRegex(path).test(queryPath)) {
+        score = 80;
+        match = 'param-path';
+      } else {
+        continue;
+      }
+    }
+    if (keywordText) {
+      const haystack = `${node.name} ${path} ${node.meta?.controller ?? ''} ${node.file ?? ''}`.toLowerCase();
+      if (!haystack.includes(keywordText)) continue;
+      if (!queryPath) score = 40;
+    }
+    if (!queryPath && !keywordText && !upper) score = 10;
+    scored.push({ node, score, match });
+  }
+  scored.sort((a, b) => b.score - a.score || String(a.node.name).localeCompare(String(b.node.name)));
+  const items = scored.slice(0, Math.max(1, Math.min(Number(limit) || 5, 20))).map(({ node, score, match }) => ({
+    ...endpointShape(index, node),
+    score,
+    match,
+  }));
+  return { query: { method: upper, path: queryPath, keyword: keywordText || null }, count: scored.length, items };
+}
+
+function resolveSymbolCandidates(index, { file = null, symbol = null, className = null, method = null } = {}) {
+  const candidates = [];
+  const add = (node) => {
+    if (node && !candidates.some((item) => item.id === node.id)) candidates.push(node);
+  };
+  if (file) {
+    const normalized = String(file).split('\\').join('/').replace(/^\/+/, '');
+    const exact = index.nodesByFile.get(normalized) ?? [];
+    const suffixMatches = exact.length > 0
+      ? exact
+      : [...index.nodesByFile.entries()]
+        .filter(([key]) => key.endsWith(`/${normalized}`) || key.endsWith(normalized))
+        .flatMap(([, nodes]) => nodes);
+    for (const node of suffixMatches) {
+      if (symbol && !`${node.name} ${node.id}`.toLowerCase().includes(String(symbol).toLowerCase())) continue;
+      if (method && !(node.kind === 'method' && node.name.includes(`#${method}@`))) continue;
+      if (['method', 'class', 'endpoint', 'api-call', 'sql'].includes(node.kind)) add(node);
+    }
+  }
+  if (className) {
+    if (!method) {
+      const byFqcn = index.nodesById.get(`java:${className}`);
+      if (byFqcn) add(byFqcn);
+      for (const node of index.classesBySimple.get(String(className).split('.').pop()) ?? []) add(node);
+    }
+    for (const node of index.methodsByName.get(method) ?? []) {
+      const parent = node.id.split('#')[0].slice(5);
+      if (parent === className || parent.endsWith(`.${className}`)) add(node);
+    }
+  }
+  if (method && !className) {
+    for (const node of index.methodsByName.get(String(method)) ?? []) add(node);
+  }
+  if (symbol) {
+    const needle = String(symbol).toLowerCase();
+    for (const node of index.graph.nodes ?? []) {
+      if (!['method', 'class', 'endpoint', 'sql', 'api-call'].includes(node.kind)) continue;
+      if (node.name.toLowerCase().includes(needle) || node.id.toLowerCase().includes(needle)) add(node);
+      if (candidates.length >= 40) break;
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Trace one symbol (method/class/endpoint/SQL) forward to Service/Mapper/SQL
+ * and backward to callers/frontend call sites.
+ */
+export function traceSymbol(graph, { file = null, symbol = null, className = null, method = null, limit = 8 } = {}) {
+  const index = indexOf(graph);
+  const candidates = resolveSymbolCandidates(index, { file, symbol, className, method });
+  if (candidates.length === 0) {
+    return { found: false, query: { file, symbol, className, method }, count: 0, items: [], hint: '没有匹配的符号；可先用 find_endpoints 或 search_source 定位。' };
+  }
+  const capped = candidates.slice(0, Math.max(1, Math.min(Number(limit) || 8, 20)));
+  const items = capped.map((node) => {
+    const forward = forwardChain(index, node.id, { maxDepth: 6, maxNodes: 24 });
+    const callers = backwardRefs(index, node.id, { maxDepth: 3, maxNodes: 12 });
+    const endpoints = (index.incoming.get(node.id) ?? [])
+      .filter((edge) => edge.kind === 'handled-by')
+      .map((edge) => {
+        const endpoint = index.nodesById.get(edge.from);
+        return endpoint ? { id: endpoint.id, name: endpoint.name, file: endpoint.file, line: endpoint.line } : null;
+      })
+      .filter(Boolean);
+    const tables = forward
+      .filter((item) => item.node.kind === 'table')
+      .map((item) => ({ name: item.node.name, via: item.edge.kind, file: item.node.file ?? item.edge.file ?? null }));
+    return {
+      node: compactNode(node),
+      endpoints,
+      callers: callers.map((item) => ({ node: item.node, edge: item.edge })),
+      forward,
+      tables,
+    };
+  });
+  return {
+    found: true,
+    query: { file, symbol, className, method },
+    count: candidates.length,
+    ambiguous: candidates.length > capped.length,
+    items,
+  };
+}
+
+/** Find MyBatis statements by table / mapper / statement id. */
+export function findSql(graph, { table = null, mapper = null, statement = null, limit = 10 } = {}) {
+  const index = indexOf(graph);
+  const tableText = String(table ?? '').trim().toLowerCase();
+  const mapperText = String(mapper ?? '').trim().toLowerCase();
+  const statementText = String(statement ?? '').trim().toLowerCase();
+  const items = [];
+  for (const node of graph.nodes ?? []) {
+    if (node.kind !== 'sql') continue;
+    const meta = node.meta ?? {};
+    const tables = Array.isArray(meta.tables) ? meta.tables : [];
+    if (tableText && !tables.some((item) => String(item).toLowerCase() === tableText)) continue;
+    if (mapperText) {
+      const haystack = `${meta.namespace ?? ''} ${meta.mapperClass ?? ''}`.toLowerCase();
+      if (!haystack.includes(mapperText)) continue;
+    }
+    if (statementText) {
+      const haystack = `${meta.statementId ?? ''} ${node.name}`.toLowerCase();
+      if (!haystack.includes(statementText)) continue;
+    }
+    const methodEdge = (index.incoming.get(node.id) ?? []).find((edge) => edge.kind === 'sql-of');
+    const method = methodEdge ? index.nodesById.get(methodEdge.from) : null;
+    items.push({
+      id: node.id,
+      file: node.file,
+      line: node.line,
+      statementType: meta.statementType ?? null,
+      statementId: meta.statementId ?? null,
+      namespace: meta.namespace ?? null,
+      tables,
+      mapperMethod: method
+        ? { id: method.id, name: method.name, file: method.file, line: method.line }
+        : null,
+    });
+    if (items.length >= Math.max(1, Math.min(Number(limit) || 10, 30))) break;
+  }
+  return {
+    query: { table: tableText || null, mapper: mapperText || null, statement: statementText || null },
+    count: items.length,
+    items,
+  };
+}
+
+/** Neighbourhood subgraph used by the viewer and follow-up exploration. */
+export function graphNeighbors(graph, nodeId, { depth = 1, direction = 'both', limit = 50, kinds = null } = {}) {
+  const index = indexOf(graph);
+  const start = index.nodesById.get(String(nodeId ?? ''));
+  if (!start) return { found: false, count: 0, nodes: [], edges: [] };
+  const maxDepth = Math.max(1, Math.min(Number(depth) || 1, 3));
+  const maxNodes = Math.max(1, Math.min(Number(limit) || 50, 200));
+  const kindSet = Array.isArray(kinds) && kinds.length > 0 ? new Set(kinds) : null;
+  const seen = new Set([start.id]);
+  const nodes = [compactNode(start)];
+  const edges = [];
+  let frontier = [start.id];
+  for (let level = 0; level < maxDepth; level += 1) {
+    const next = [];
+    for (const id of frontier) {
+      const related = [];
+      if (direction !== 'in') related.push(...(index.outgoing.get(id) ?? []));
+      if (direction !== 'out') related.push(...(index.incoming.get(id) ?? []));
+      for (const edge of related) {
+        const neighbourId = edge.from === id ? edge.to : edge.from;
+        const neighbour = index.nodesById.get(neighbourId);
+        if (!neighbour) continue;
+        if (kindSet && !kindSet.has(neighbour.kind)) continue;
+        if (seen.has(neighbourId)) continue;
+        seen.add(neighbourId);
+        nodes.push(compactNode(neighbour));
+        edges.push(compactEdge(edge));
+        next.push(neighbourId);
+        if (nodes.length >= maxNodes) break;
+      }
+      if (nodes.length >= maxNodes) break;
+    }
+    frontier = next;
+    if (nodes.length >= maxNodes) break;
+  }
+  return { found: true, start: compactNode(start), count: nodes.length, nodes, edges };
+}
+
+/** BFS shortest path (undirected) between two nodes, for the viewer. */
+export function graphPath(graph, fromId, toId, { maxDepth = 6 } = {}) {
+  const index = indexOf(graph);
+  const start = index.nodesById.get(String(fromId ?? ''));
+  const target = index.nodesById.get(String(toId ?? ''));
+  if (!start || !target) return { found: false, reason: 'node-not-found' };
+  if (start.id === target.id) return { found: true, nodes: [compactNode(start)], edges: [] };
+  const limit = Math.max(1, Math.min(Number(maxDepth) || 6, 12));
+  const previous = new Map([[start.id, null]]);
+  let frontier = [start.id];
+  for (let depth = 0; depth < limit && frontier.length > 0; depth += 1) {
+    const next = [];
+    for (const id of frontier) {
+      const related = [
+        ...(index.outgoing.get(id) ?? []),
+        ...(index.incoming.get(id) ?? []),
+      ];
+      for (const edge of related) {
+        const neighbourId = edge.from === id ? edge.to : edge.from;
+        if (previous.has(neighbourId)) continue;
+        previous.set(neighbourId, { id, edge });
+        if (neighbourId === target.id) {
+          const nodes = [];
+          const edges = [];
+          let current = target.id;
+          while (current !== start.id) {
+            const step = previous.get(current);
+            nodes.push(compactNode(index.nodesById.get(current)));
+            edges.push(compactEdge(step.edge));
+            current = step.id;
+          }
+          nodes.push(compactNode(start));
+          return { found: true, nodes: nodes.reverse(), edges: edges.reverse() };
+        }
+        next.push(neighbourId);
+      }
+    }
+    frontier = next;
+  }
+  return { found: false, reason: 'no-path', maxDepth: limit };
+}
+
+/** Node + adjacent edges, used by the UI detail pane. */
+export function graphNode(graph, nodeId) {
+  const index = indexOf(graph);
+  const node = index.nodesById.get(String(nodeId ?? ''));
+  if (!node) return { found: false };
+  const incoming = (index.incoming.get(node.id) ?? []).map((edge) => ({
+    edge: compactEdge(edge),
+    node: compactNode(index.nodesById.get(edge.from)),
+  }));
+  const outgoing = (index.outgoing.get(node.id) ?? []).map((edge) => ({
+    edge: compactEdge(edge),
+    node: compactNode(index.nodesById.get(edge.to)),
+  }));
+  return { found: true, node: compactNode(node), incoming, outgoing };
+}
+
+export function graphOverview(graph) {
+  return {
+    summary: summarizeGraph(graph),
+    meta: graph.meta ?? {},
+    roots: graph.roots ?? null,
+    endpoints: (graph.nodes ?? [])
+      .filter((node) => node.kind === 'endpoint')
+      .slice(0, 30)
+      .map(compactNode),
+  };
+}

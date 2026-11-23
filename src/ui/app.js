@@ -72,6 +72,19 @@ const profileRenameBtn = $('profile-rename');
 const profileDeleteBtn = $('profile-delete');
 const profileModal = $('profile-modal');
 const profileNameInput = $('profile-name-input');
+const graphModal = $('graph-modal');
+const graphStatusEl = $('graph-status');
+const graphSummaryEl = $('graph-summary');
+const graphRootsEl = $('graph-roots');
+const graphProgressEl = $('graph-progress');
+const graphSearchInput = $('graph-search');
+const graphKindFilter = $('graph-kind-filter');
+const graphResultsEl = $('graph-results');
+const graphDetailEl = $('graph-detail');
+const graphBuildAgentBtn = $('graph-build-agent');
+const graphBuildStaticBtn = $('graph-build-static');
+const graphRefreshBtn = $('graph-refresh');
+const graphOpenBtn = $('graph-open');
 const modelModal = $('model-modal');
 const modelNameInput = $('model-name');
 const modelNameCustomRow = $('model-name-custom-row');
@@ -141,6 +154,15 @@ let databasesState = { activeId: null, connections: [] };
 let databaseEditingId = null;
 const diagnosisStates = new Map();
 let activeDiagnosisKey = null;
+const graphState = {
+  info: null,
+  graph: null,
+  selectedId: null,
+  building: false,
+  progressSteps: [],
+  search: '',
+  kind: '',
+};
 let elementPicking = false;
 let pendingElement = null;
 let pendingElementTriage = null;
@@ -2389,6 +2411,66 @@ workspaceRecoveryModal.addEventListener('click', (event) => {
   if (event.target === workspaceRecoveryModal) closeWorkspaceRecovery();
 });
 
+function renderDiagnosisGraph(container, result) {
+  const info = result?.meta?.graph;
+  if (!info) return;
+  const statusLabel = info.available
+    ? (info.status === 'built' ? '首次自动生成' : '已复用')
+    : (info.status === 'disabled' ? '未启用' : '不可用');
+  const rows = [
+    ['状态', `${statusLabel}${info.stale ? '（源码可能有更新）' : ''}`],
+    ['规模', info.summary
+      ? `${info.summary.nodes ?? 0} 节点 / ${info.summary.edges ?? 0} 边`
+      : '—'],
+  ];
+  if (info.meta?.buildMs != null) rows.push(['构建耗时', `${info.meta.buildMs} ms`]);
+  if (info.note) rows.push(['说明', info.note]);
+  const card = section('代码图谱', kv(rows));
+  const actions = el('div', 'toolbar');
+  const openButton = el('button', 'secondary', '查看图谱');
+  openButton.type = 'button';
+  openButton.addEventListener('click', () => { openGraphModal().catch(() => {}); });
+  actions.append(openButton);
+  card.append(actions);
+
+  const method = result.request?.method;
+  const path = result.request?.url ? requestPath(result.request.url) : null;
+  if (info.available && method && path && !['CONSOLE'].includes(String(method).toUpperCase())) {
+    const chainBox = el('div', 'graph-chain');
+    chainBox.append(el('p', 'muted small', '正在查询本次请求的代码链路…'));
+    card.append(chainBox);
+    api.graph('query', { queryAction: 'endpoints', method, path })
+      .then((response) => {
+        if (!chainBox.isConnected) return;
+        chainBox.textContent = '';
+        const best = response?.items?.[0];
+        if (!best) {
+          chainBox.append(el('p', 'muted small', '图谱中没有匹配到该请求的接口'));
+          return;
+        }
+        const list = el('ul', 'evidence-list');
+        if (best.frontendCallers?.length) {
+          for (const caller of best.frontendCallers.slice(0, 3)) {
+            list.append(el('li', null, `前端调用点 ${caller.file}:${caller.line} (${caller.method} ${caller.path}, ${caller.confidence})`));
+          }
+        }
+        if (best.handler) {
+          list.append(el('li', null, `Controller ${best.handler.name} — ${best.handler.file}:${best.handler.line}`));
+        }
+        for (const step of best.chain ?? []) {
+          const node = step.node;
+          list.append(el('li', 'muted', `${node.kind} ${node.name} — ${graphNodeWhere(node) || '—'} (${step.edge.kind}/${step.edge.confidence})`));
+        }
+        chainBox.append(list);
+      })
+      .catch((error) => {
+        if (!chainBox.isConnected) return;
+        chainBox.textContent = `查询代码链路失败：${error.message}`;
+      });
+  }
+  container.append(card);
+}
+
 function renderRunBody(container, result, agent, view, { readOnly = false, showHeader = true } = {}) {
   const runId = view.response?.runId ?? result.meta?.runId;
   const correlationInfo = describeCorrelation(result);
@@ -2528,6 +2610,7 @@ function renderRunBody(container, result, agent, view, { readOnly = false, showH
   if (result.logs?.parserWarning) {
     container.append(el('p', 'error-text small', `日志解析告警：${result.logs.parserWarning}`));
   }
+  renderDiagnosisGraph(container, result);
 
   const databaseQueries = Array.isArray(result.databaseQueries) ? result.databaseQueries : [];
   if (databaseQueries.length > 0) {
@@ -3055,6 +3138,266 @@ function renderConsoleList() {
     consoleList.append(row);
   }
 }
+
+const GRAPH_KIND_LABELS = {
+  endpoint: '接口',
+  class: '类',
+  method: '方法',
+  sql: 'SQL',
+  table: '表',
+  file: '前端文件',
+  'api-call': '调用点',
+};
+
+function graphNodeWhere(node) {
+  if (!node?.file) return '';
+  return `${node.file}${node.line ? `:${node.line}` : ''}`;
+}
+
+function renderGraphSummary() {
+  const info = graphState.info;
+  if (!info) {
+    graphStatusEl.textContent = '读取中…';
+    graphSummaryEl.textContent = '';
+    graphRootsEl.textContent = '';
+    return;
+  }
+  if (!info.available) {
+    graphStatusEl.textContent = info.status === 'missing' ? '尚未生成' : (info.error || '不可用');
+    graphSummaryEl.textContent = info.note || '首次诊断时会自动生成，也可以点击上方按钮手动生成。';
+    graphRootsEl.textContent = '';
+  } else {
+    const summary = info.summary ?? {};
+    graphStatusEl.textContent = info.stale ? '可用（源码可能有更新）' : '可用';
+    graphSummaryEl.textContent = [
+      `节点 ${summary.nodes ?? 0}`,
+      `边 ${summary.edges ?? 0}`,
+      `接口 ${summary.nodesByKind?.endpoint ?? 0}`,
+      `SQL ${summary.nodesByKind?.sql ?? 0}`,
+      `表 ${summary.nodesByKind?.table ?? 0}`,
+      `前端调用点 ${summary.nodesByKind?.['api-call'] ?? 0}`,
+      info.generatedAt ? `生成于 ${new Date(info.generatedAt).toLocaleString()}` : null,
+      info.meta?.buildMs != null ? `耗时 ${info.meta.buildMs} ms` : null,
+    ].filter(Boolean).join(' · ');
+    const roots = info.roots ?? {};
+    graphRootsEl.textContent = [
+      roots.backendRoot ? `后端：${roots.backendRoot}` : null,
+      roots.frontendRoot ? `前端：${roots.frontendRoot}` : null,
+    ].filter(Boolean).join('    ');
+    if (info.note) graphRootsEl.textContent += `${graphRootsEl.textContent ? '    ' : ''}${info.note}`;
+  }
+  graphBuildAgentBtn.disabled = graphState.building || !api.isDesktop;
+  graphBuildAgentBtn.title = api.isDesktop ? '' : 'Agent 生成仅桌面版可用；WebUI 可先使用静态索引';
+  graphBuildStaticBtn.disabled = graphState.building;
+  graphRefreshBtn.disabled = graphState.building;
+}
+
+function filteredGraphNodes() {
+  const nodes = Array.isArray(graphState.graph?.nodes) ? graphState.graph.nodes : [];
+  const text = String(graphState.search ?? '').trim().toLowerCase();
+  const kind = graphState.kind;
+  const filtered = nodes.filter((node) => {
+    if (kind && node.kind !== kind) return false;
+    if (!text) return true;
+    const metaText = node.meta ? JSON.stringify(node.meta) : '';
+    return `${node.name} ${node.id} ${node.file ?? ''} ${metaText}`.toLowerCase().includes(text);
+  });
+  const order = { endpoint: 0, class: 1, method: 2, sql: 3, table: 4, file: 5, 'api-call': 6 };
+  filtered.sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9) || a.name.localeCompare(b.name));
+  return filtered;
+}
+
+function renderGraphResults() {
+  graphResultsEl.textContent = '';
+  if (!graphState.graph) {
+    const empty = el('li', 'muted', '还没有图谱数据');
+    graphResultsEl.append(empty);
+    return;
+  }
+  const nodes = filteredGraphNodes();
+  if (nodes.length === 0) {
+    graphResultsEl.append(el('li', 'muted', '没有匹配的节点'));
+    return;
+  }
+  const limit = 200;
+  for (const node of nodes.slice(0, limit)) {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `graph-result${node.id === graphState.selectedId ? ' active' : ''}`;
+    button.append(
+      el('span', `graph-kind graph-kind-${node.kind}`, GRAPH_KIND_LABELS[node.kind] ?? node.kind),
+      el('span', 'graph-result-name', node.name),
+    );
+    const where = graphNodeWhere(node);
+    if (where) button.append(el('span', 'graph-result-file muted small', where));
+    button.addEventListener('click', () => {
+      selectGraphNode(node.id).catch((error) => {
+        graphDetailEl.textContent = `读取节点失败：${error.message}`;
+      });
+    });
+    item.append(button);
+    graphResultsEl.append(item);
+  }
+  if (nodes.length > limit) {
+    graphResultsEl.append(el('li', 'muted small', `仅显示前 ${limit} 个，共 ${nodes.length} 个结果；请输入更精确的关键词`));
+  }
+}
+
+function renderGraphDetail(result) {
+  graphDetailEl.textContent = '';
+  if (!result?.found) {
+    graphDetailEl.append(el('p', 'muted', '节点不存在或已被删除'));
+    return;
+  }
+  const node = result.node;
+  const head = el('div', 'graph-detail-head');
+  head.append(
+    el('span', `graph-kind graph-kind-${node.kind}`, GRAPH_KIND_LABELS[node.kind] ?? node.kind),
+    el('strong', null, node.name),
+  );
+  graphDetailEl.append(head);
+  const where = graphNodeWhere(node);
+  if (where) graphDetailEl.append(el('p', 'muted small', where));
+  if (node.meta && Object.keys(node.meta).length > 0) {
+    const metaRows = Object.entries(node.meta)
+      .filter(([, value]) => value !== null && value !== undefined && value !== '')
+      .map(([key, value]) => [key, Array.isArray(value) ? value.join(', ') : String(value)]);
+    if (metaRows.length > 0) graphDetailEl.append(kv(metaRows.slice(0, 8)));
+  }
+  const addEdges = (title, edges, direction) => {
+    if (!Array.isArray(edges) || edges.length === 0) return;
+    graphDetailEl.append(el('h4', 'graph-edge-title', `${title} (${edges.length})`));
+    const list = el('ul', 'graph-edge-list');
+    for (const item of edges.slice(0, 40)) {
+      if (!item?.node) continue;
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'graph-edge';
+      const arrow = direction === 'out' ? '→' : '←';
+      button.append(
+        el('span', 'muted', `${arrow} ${item.edge.kind} · ${item.edge.confidence}`),
+        el('span', 'graph-edge-node', item.node.name),
+        el('span', 'muted small', graphNodeWhere(item.node) || ''),
+      );
+      button.title = `${item.edge.reason ?? ''}${item.edge.file ? ` · ${item.edge.file}${item.edge.line ? `:${item.edge.line}` : ''}` : ''}`;
+      button.addEventListener('click', () => {
+        selectGraphNode(item.node.id).catch(() => {});
+      });
+      li.append(button);
+      list.append(li);
+    }
+    graphDetailEl.append(list);
+  };
+  addEdges('上游 / 调用者', result.incoming, 'in');
+  addEdges('下游 / 被调用', result.outgoing, 'out');
+  if ((result.incoming?.length ?? 0) === 0 && (result.outgoing?.length ?? 0) === 0) {
+    graphDetailEl.append(el('p', 'muted small', '该节点没有已索引的关系'));
+  }
+}
+
+async function selectGraphNode(nodeId) {
+  graphState.selectedId = nodeId;
+  renderGraphResults();
+  graphDetailEl.textContent = '读取关系…';
+  const result = await api.graph('query', { queryAction: 'node', nodeId });
+  if (graphState.selectedId !== nodeId) return;
+  renderGraphDetail(result);
+}
+
+async function loadGraph({ quiet = false } = {}) {
+  if (!quiet) graphStatusEl.textContent = '读取中…';
+  const info = await api.graph('get', { full: true });
+  graphState.info = info;
+  graphState.graph = info.graph ?? null;
+  renderGraphSummary();
+  renderGraphResults();
+  if (!graphState.graph && info.status === 'missing' && !quiet) {
+    graphDetailEl.textContent = '还没有图谱。可以点击“重新静态索引”或“Agent 生成/更新”。';
+  } else if (graphState.selectedId && graphState.graph?.nodes?.some((node) => node.id === graphState.selectedId)) {
+    await selectGraphNode(graphState.selectedId).catch(() => {});
+  }
+}
+
+function openGraphModal() {
+  graphModal.hidden = false;
+  if (graphState.info && graphState.graph) {
+    renderGraphSummary();
+    renderGraphResults();
+  }
+  return loadGraph().catch((error) => {
+    graphStatusEl.textContent = `读取失败：${error.message}`;
+  });
+}
+
+function closeGraphModal() {
+  graphModal.hidden = true;
+}
+
+function handleGraphEvent(progress) {
+  if (!progress || !graphState.building) return;
+  upsertProgressStep(graphState.progressSteps, {
+    id: progress.id ?? progress.label,
+    label: progress.label,
+    status: progress.status ?? 'start',
+    detail: progress.detail ?? null,
+    at: progress.at ?? Date.now(),
+  });
+  renderProgressSteps(graphProgressEl, graphState.progressSteps, { running: true });
+}
+
+async function buildGraph(mode = 'static') {
+  if (graphState.building) return;
+  graphState.building = true;
+  graphState.progressSteps = [];
+  renderGraphSummary();
+  graphProgressEl.hidden = false;
+  renderProgressSteps(graphProgressEl, graphState.progressSteps, { running: true });
+  graphStatusEl.textContent = mode === 'agent' ? '正在由 Agent 生成/更新图谱…' : '正在重新静态索引…';
+  try {
+    const result = await api.graph('build', { mode });
+    const summary = result?.summary;
+    graphStatusEl.textContent = summary
+      ? `完成：${summary.nodes ?? 0} 节点 / ${summary.edges ?? 0} 边`
+      : '完成';
+    if (result?.agent?.ok === false) {
+      graphDetailEl.textContent = `Agent 复核失败，已保留静态图谱：${result.agent.error ?? '未知错误'}`;
+    }
+    await loadGraph({ quiet: true });
+  } catch (error) {
+    graphStatusEl.textContent = `生成失败：${error.message}`;
+  } finally {
+    graphState.building = false;
+    renderProgressSteps(graphProgressEl, graphState.progressSteps, { running: false });
+    renderGraphSummary();
+  }
+}
+
+graphOpenBtn?.addEventListener('click', () => { openGraphModal().catch(() => {}); });
+$('graph-close')?.addEventListener('click', closeGraphModal);
+graphModal?.addEventListener('click', (event) => {
+  if (event.target === graphModal) closeGraphModal();
+});
+graphRefreshBtn?.addEventListener('click', () => { loadGraph().catch(() => {}); });
+graphBuildStaticBtn?.addEventListener('click', () => { buildGraph('static').catch(() => {}); });
+graphBuildAgentBtn?.addEventListener('click', () => { buildGraph('agent').catch(() => {}); });
+const applyGraphSearch = () => {
+  graphState.search = graphSearchInput?.value ?? '';
+  graphState.kind = graphKindFilter?.value ?? '';
+  renderGraphResults();
+};
+graphSearchInput?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') applyGraphSearch();
+});
+graphKindFilter?.addEventListener('change', applyGraphSearch);
+$('graph-search-button')?.addEventListener('click', applyGraphSearch);
+api.onGraphOpen(() => { openGraphModal().catch(() => {}); });
+api.onGraphBuild((payload) => {
+  openGraphModal().catch(() => {});
+  buildGraph(payload?.mode === 'agent' ? 'agent' : 'static').catch(() => {});
+});
+api.onGraphEvent(handleGraphEvent);
 
 function renderProgressSteps(container, steps, options = {}) {
   container.textContent = '';
@@ -3985,6 +4328,7 @@ window.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   if (!databaseModal.hidden) closeDatabaseModal();
   else if (!profileModal.hidden) closeProfileModal();
+  else if (!graphModal.hidden) closeGraphModal();
   else if (!modelModal.hidden) closeModelModal();
 });
 

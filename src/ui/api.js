@@ -146,6 +146,22 @@ export const api = {
     if (dc?.invoke) return dc.invoke('dc:profiles', { action: 'delete', profileId });
     return http(`/api/profiles/${encodeURIComponent(profileId)}`, { method: 'DELETE' });
   },
+  async graph(action, payload = {}) {
+    if (dc?.invoke) return dc.invoke('dc:graph', { action, ...payload });
+    if (action === 'get' || action === 'status') {
+      return http(`/api/graph${payload.full ? '?full=1' : ''}`);
+    }
+    if (action === 'build') {
+      return http('/api/graph/build', { method: 'POST', body: JSON.stringify({ mode: payload.mode ?? 'static' }) });
+    }
+    if (action === 'query') {
+      return http('/api/graph/query', {
+        method: 'POST',
+        body: JSON.stringify({ action: payload.queryAction ?? 'overview', ...payload }),
+      });
+    }
+    throw new Error(`graph action not supported in WebUI: ${action}`);
+  },
   async devServer(action, payload = {}) {
     if (!dc?.invoke) return { pending: true };
     return dc.invoke('dc:devserver', { action, ...payload });
@@ -205,5 +221,17 @@ export const api = {
   onDatabaseSettings(handler) {
     if (!dc?.on) return () => {};
     return dc.on('dc:database:open', handler);
+  },
+  onGraphOpen(handler) {
+    if (!dc?.on) return () => {};
+    return dc.on('dc:graph:open', handler);
+  },
+  onGraphBuild(handler) {
+    if (!dc?.on) return () => {};
+    return dc.on('dc:graph:build', handler);
+  },
+  onGraphEvent(handler) {
+    if (!dc?.on) return () => {};
+    return dc.on('dc:graph:event', handler);
   },
 };

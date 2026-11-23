@@ -353,6 +353,14 @@ function formatMarker(marker) {
   return `${marker.mode}(${target})`;
 }
 
+function graphSummaryLine(graph) {
+  if (!graph) return 'disabled';
+  if (!graph.available) return `unavailable (${graph.status ?? 'unknown'})`;
+  const summary = graph.summary ?? {};
+  return `${graph.status ?? 'available'} · ${summary.nodes ?? 0} nodes / ${summary.edges ?? 0} edges`
+    + `${graph.stale ? ' · stale' : ''}`;
+}
+
 function printDiagnosis(result, runDir, root, { workspaceUndecided = false } = {}) {
   const relative = path.relative(root, runDir).split(path.sep).join('/');
   const logs = result.logs;
@@ -389,6 +397,7 @@ function printDiagnosis(result, runDir, root, { workspaceUndecided = false } = {
       : []),
     `  Logs       : ${logs.count} record(s), marker ${logs.markerMatched ? 'matched' : `not matched (${logs.waitedMs}ms)`}`,
     `  Correlation: ${result.logs?.correlation?.strategy ?? 'none'}${result.logs?.correlation?.matchedId ? ` (${result.logs.correlation.matchedId})` : ''} · strength=${result.logs?.correlation?.strength ?? 'none'}${result.logs?.correlation?.caveat ? ` · ${result.logs.correlation.caveat}` : ''}`,
+    `  Graph      : ${graphSummaryLine(result.meta.graph)}`,
     `  Recheck    : ${result.recheck ? `${result.recheck.verdict} (${result.recheck.runs} runs, 一致不等于正确)` : 'off'}`,
     ...(result.agent?.verification
       ? [
@@ -588,6 +597,7 @@ export async function main(argv = process.argv.slice(2), { root = ROOT } = {}) {
       onMemory: memoryStore && memoryIdentity
         ? ({ candidates }) => memoryStore.mergeCandidates(memoryIdentity, candidates)
         : null,
+      graphsDir: path.join(root, 'configs', 'code-graph'),
     });
     const { result, runDir, workspaceSession } = outcome;
     let workspaceUndecided = false;
