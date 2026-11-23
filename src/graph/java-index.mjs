@@ -1,4 +1,5 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
+import { AppError } from '../core/errors.mjs';
 import path from 'node:path';
 import {
   classNodeId,
@@ -334,8 +335,8 @@ function buildDepthMap(structural, start, end) {
 }
 
 const CLASS_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*(class|interface|enum|record)\s+([A-Za-z_$][\w$]*)([^{;]*)/g;
-const METHOD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:public|protected|private|static|final|abstract|synchronized|native|default|strictfp)\s+)*)((?:[A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+)?([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*(?:throws\s+[^{]+)?\{/g;
-const ABSTRACT_METHOD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:public|protected|private|static|final|abstract|default)\s+)*)((?:[A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+)([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*(?:throws\s+[^{]+)?;/g;
+const METHOD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:public|protected|private|static|final|abstract|synchronized|native|default|strictfp)\s+)*)((?:[A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+)?([A-Za-z_$][\w$]*)\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:throws\s+[^{]+)?\{/g;
+const ABSTRACT_METHOD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:public|protected|private|static|final|abstract|default)\s+)*)((?:[A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+)([A-Za-z_$][\w$]*)\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:throws\s+[^{]+)?;/g;
 const FIELD_RE = /((?:@\s*[A-Za-z_$][\w$]*(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)((?:(?:private|protected|public|static|final|transient|volatile)\s+)+)([A-Za-z_$][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+([A-Za-z_$][\w$]*)\s*(?:=[^;]*)?;/g;
 const LOCAL_RE = /\b([A-Z][\w$]*(?:\s*<[^;{}()]*>)?(?:\[\])?)\s+([a-z_$][\w$]*)\s*(?:=|;)/g;
 const NEW_RE = /\bnew\s+([A-Z][\w$]*)\s*\(/g;
@@ -738,7 +739,12 @@ export async function indexJava({
   maxJavaFiles = 8000,
   maxXmlFiles = 3000,
   onProgress = null,
+  shouldStop = null,
 } = {}) {
+  const stopCheck = () => {
+    if (shouldStop?.()) throw new AppError('GRAPH_BUILD_CANCELLED', '图谱生成已停止', { exitCode: 2 });
+  };
+  stopCheck();
   if (!backendRoot) return { nodes: [], edges: [], stats: { javaFiles: 0, xmlFiles: 0 }, warnings: ['backend root is not configured'] };
   const warnings = [];
   let resolvedRoot;
@@ -754,6 +760,7 @@ export async function indexJava({
   const javaFiles = await walk(resolvedRoot, (name) => name.endsWith(JAVA_EXT), maxJavaFiles);
   const parsedFiles = [];
   for (const file of javaFiles) {
+    stopCheck();
     const text = await readText(file).catch(() => null);
     if (!text) {
       warnings.push(`skipped unreadable/oversized: ${normalizeRel(path.relative(resolvedRoot, file))}`);
@@ -1066,6 +1073,7 @@ export async function indexJava({
   const xmlFiles = await walk(resolvedRoot, (name) => name.toLowerCase().endsWith(XML_EXT), maxXmlFiles);
   let xmlStatements = 0;
   for (const file of xmlFiles) {
+    stopCheck();
     const text = await readText(file).catch(() => null);
     if (!text) continue;
     const relative = normalizeRel(path.relative(resolvedRoot, file));
@@ -1133,6 +1141,7 @@ export async function indexJava({
     }
   }
 
+  stopCheck();
   onProgress?.({ label: 'Java 索引完成', status: 'done' });
   return {
     nodes,

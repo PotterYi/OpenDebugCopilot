@@ -151,6 +151,6 @@ test('a graph write failure does not block diagnosis', async (t) => {
     agent,
   });
   assert.equal(outcome.result.meta.graph.available, false);
-  assert.equal(outcome.result.meta.graph.status, 'error');
+  assert.ok(['error', 'empty'].includes(outcome.result.meta.graph.status), outcome.result.meta.graph.status);
   assert.ok(captured.tools.specs.every((spec) => !['find_endpoints', 'trace_symbol', 'find_sql'].includes(spec.name)));
 });

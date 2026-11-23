@@ -212,6 +212,16 @@ export function assembleGraph(nodes = [], edges = [], { roots = {}, meta = {} } 
   return graph;
 }
 
+/**
+ * A graph is usable only if it contains at least one diagnosis-relevant symbol.
+ * File-only or zero-node graphs must not be reported as available.
+ */
+export function isUsableGraph(graph) {
+  if (!graph || !Array.isArray(graph.nodes)) return false;
+  const relevant = graph.nodes.filter((node) => ['endpoint', 'method', 'function', 'sql', 'api-call'].includes(node.kind));
+  return relevant.length > 0;
+}
+
 export function summarizeGraph(graph = {}) {
   const nodesByKind = {};
   const edgesByKind = {};

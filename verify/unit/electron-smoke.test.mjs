@@ -190,6 +190,8 @@ test('electron shell boots, captures, routes and diagnoses', {
   assert.match(stdout, /"menuHasDatabase":true/);
   assert.match(stdout, /"menuHasGraph":true/);
   assert.match(stdout, /"graphMenuRightOfModel":true/);
+  assert.match(stdout, /"graphMenuFirst":true/);
+  assert.match(stdout, /"buildProbeInAdvanced":true/);
   assert.equal(smokeResult.graphLayering?.modalOpen, true);
   assert.equal(smokeResult.graphLayering?.hiddenWhileOpen, true);
   assert.equal(smokeResult.graphLayering?.restored, smokeResult.graphLayering?.before);

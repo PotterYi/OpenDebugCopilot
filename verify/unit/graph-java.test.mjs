@@ -209,3 +209,39 @@ class UserController {
   assert.ok(traced.frames[0].forward.some((item) => item.node.kind === 'method' && item.node.name.includes('UserService#list')));
   assert.ok(traced.frames[0].endpoints.some((item) => item.name === 'GET /u/a'));
 });
+
+test('parses mapper methods whose parameters have @Param annotations', async (t) => {
+  const backend = path.join(TMP, 'param');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/mapper/UserMapper.java', `package com.demo.mapper;
+import org.apache.ibatis.annotations.Param;
+public interface UserMapper {
+    Object findUser(@Param("userId") Long userId, @Param("name") String name);
+}
+`);
+  await write(backend, 'src/main/resources/mapper/UserMapper.xml', `<mapper namespace="com.demo.mapper.UserMapper">
+  <select id="findUser">select id from sys_user where id = #{userId}</select>
+</mapper>
+`);
+  const result = await indexJava({ backendRoot: backend });
+  const graph = assembleGraph(result.nodes, result.edges, { roots: { backendRoot: backend } });
+  const method = graph.nodes.find((node) => node.kind === 'method' && node.name.includes('UserMapper#findUser'));
+  assert.ok(method);
+  assert.deepEqual(method.meta.paramTypes, ['Long', 'String']);
+  const sql = findSql(graph, { mapper: 'UserMapper', statement: 'findUser' });
+  assert.equal(sql.count, 1);
+  assert.equal(sql.items[0].mapperMethod.id, method.id);
+  assert.ok(graph.edges.some((edge) => edge.from === method.id && edge.kind === 'sql-of'));
+});
+
+test('cooperative cancellation stops indexing', async (t) => {
+  const backend = path.join(TMP, 'cancel');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/A.java', 'package com.demo; class A { }\n');
+  await assert.rejects(
+    () => indexJava({ backendRoot: backend, shouldStop: () => true }),
+    (error) => error?.code === 'GRAPH_BUILD_CANCELLED',
+  );
+});

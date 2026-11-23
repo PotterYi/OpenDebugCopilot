@@ -1,4 +1,5 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
+import { AppError } from '../core/errors.mjs';
 import path from 'node:path';
 import {
   apiCallNodeId,
@@ -485,7 +486,12 @@ export async function indexWeb({
   backendGraph = null,
   maxFiles = 12000,
   onProgress = null,
+  shouldStop = null,
 } = {}) {
+  const stopCheck = () => {
+    if (shouldStop?.()) throw new AppError('GRAPH_BUILD_CANCELLED', '图谱生成已停止', { exitCode: 2 });
+  };
+  stopCheck();
   if (!frontendRoot) return { nodes: [], edges: [], stats: { files: 0 }, warnings: ['frontend root is not configured'] };
   const warnings = [];
   let resolvedRoot;
@@ -540,6 +546,7 @@ export async function indexWeb({
   let seq = 0;
   const fileData = [];
   for (let index = 0; index < files.length; index += 1) {
+    stopCheck();
     const relative = relativeFiles[index];
     const text = await readText(files[index]).catch(() => null);
     if (!text) continue;
@@ -737,6 +744,7 @@ export async function indexWeb({
     }
   }
 
+  stopCheck();
   onProgress?.({ label: '前端索引完成', status: 'done' });
   return {
     nodes,

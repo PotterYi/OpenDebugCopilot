@@ -192,6 +192,7 @@ export async function buildGraphWithAgent({
   graphsDir,
   roots,
   agent,
+  shouldStop = null,
   onProgress = null,
   onToolUse = null,
 } = {}) {
@@ -206,12 +207,30 @@ export async function buildGraphWithAgent({
     throw new AppError('GRAPH_AGENT_UNAVAILABLE', '当前没有可用的 Agent', { exitCode: 3 });
   }
   progress('static', '先生成本地静态图谱', 'start');
-  const bundle = await buildStaticGraph({
-    graphsDir,
-    roots,
-    onProgress: (event) => progress('static', event?.label ?? '生成静态图谱', event?.status ?? 'start', event?.detail ?? null),
-  });
+  let bundle;
+  try {
+    bundle = await buildStaticGraph({
+      graphsDir,
+      roots,
+      shouldStop,
+      onProgress: (event) => progress('static', event?.label ?? '生成静态图谱', event?.status ?? 'start', event?.detail ?? null),
+    });
+  } catch (error) {
+    if (error?.code === 'GRAPH_BUILD_CANCELLED' || shouldStop?.()) {
+      progress('static', '静态图谱生成已停止', 'error');
+      return { available: false, status: 'cancelled', cancelled: true, graph: null, note: '已停止生成图谱' };
+    }
+    throw error;
+  }
+  if (!bundle.available) {
+    progress('static', bundle.note ?? '未索引到可用图谱', 'error');
+    return { ...bundle, cancelled: false, agent: { ok: false, error: 'empty-graph' } };
+  }
   progress('static', '静态图谱已生成', 'done', `${bundle.graph.summary.nodes} 节点 / ${bundle.graph.summary.edges} 边`);
+  if (shouldStop?.()) {
+    progress('agent', '已停止生成图谱', 'error');
+    return { ...bundle, status: 'cancelled', cancelled: true, agent: { ok: false, error: 'cancelled' } };
+  }
 
   const workDir = path.join(graphsDir, `.agent-${process.pid}-${Date.now()}`);
   await mkdir(workDir, { recursive: true });
@@ -249,8 +268,18 @@ export async function buildGraphWithAgent({
     bundle.path = await saveGraph(graphsDir, bundle.graph);
     progress('agent', 'Agent 复核完成', 'done', result?.conclusion ?? null);
   } catch (error) {
-    agentError = error?.message ?? String(error);
-    progress('agent', 'Agent 复核失败，保留静态图谱', 'error', agentError);
+    const cancelled = error?.code === 'AGENT_CANCELLED' || shouldStop?.();
+    agentError = cancelled ? '已停止生成' : (error?.message ?? String(error));
+    progress('agent', cancelled ? '已停止生成，保留静态图谱' : 'Agent 复核失败，保留静态图谱', cancelled ? 'error' : 'error', agentError);
+    if (cancelled) {
+      return {
+        ...bundle,
+        ...describeGraph({ ...bundle, available: true, status: 'cancelled' }),
+        graph: bundle.graph,
+        cancelled: true,
+        agent: { ok: false, cancelled: true, error: agentError },
+      };
+    }
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -259,6 +288,7 @@ export async function buildGraphWithAgent({
     ...bundle,
     ...describeGraph({ ...bundle, available: true, status: 'built' }),
     graph: bundle.graph,
+    cancelled: false,
     agent: result
       ? { ok: true, conclusion: result.conclusion ?? null, usage: result.usage ?? null, needsMoreInfo: result.needsMoreInfo ?? [] }
       : { ok: false, error: agentError },

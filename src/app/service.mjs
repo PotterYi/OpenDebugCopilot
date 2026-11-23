@@ -440,9 +440,9 @@ export function createService({ root = process.cwd(), configDir, runsDir, secret
     };
   }
 
-  async function buildGraphStatic() {
+  async function buildGraphStatic(options = {}) {
     const roots = await currentGraphRoots();
-    const bundle = await buildStaticGraph({ graphsDir, roots });
+    const bundle = await buildStaticGraph({ graphsDir, roots, shouldStop: options.shouldStop });
     return {
       ...describeGraph(bundle),
       key: graphKey(roots),

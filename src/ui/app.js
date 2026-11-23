@@ -83,6 +83,7 @@ const graphResultsEl = $('graph-results');
 const graphDetailEl = $('graph-detail');
 const graphBuildAgentBtn = $('graph-build-agent');
 const graphBuildStaticBtn = $('graph-build-static');
+const graphStopBtn = $('graph-stop');
 const graphRefreshBtn = $('graph-refresh');
 const graphOpenBtn = $('graph-open');
 const modelModal = $('model-modal');
@@ -3201,21 +3202,63 @@ function renderGraphSummary() {
   graphBuildAgentBtn.disabled = graphState.building || !api.isDesktop;
   graphBuildAgentBtn.title = api.isDesktop ? '' : 'Agent 生成仅桌面版可用；WebUI 可先使用静态索引';
   graphBuildStaticBtn.disabled = graphState.building;
+  graphStopBtn.disabled = !graphState.building || !api.isDesktop;
+  graphStopBtn.title = api.isDesktop ? '' : '停止生成仅桌面版可用';
   graphRefreshBtn.disabled = graphState.building;
+}
+
+function normalizeGraphSearch(value) {
+  let text = String(value ?? '').trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    try { text = new URL(text).pathname; } catch { /* keep text */ }
+  }
+  return text.split('?')[0].split('#')[0].toLowerCase();
+}
+
+function graphSearchText(node) {
+  const meta = node.meta ?? {};
+  return [
+    node.name,
+    node.id,
+    node.file,
+    meta.path,
+    meta.raw,
+    meta.http,
+    meta.controller,
+    meta.handler,
+    meta.namespace,
+    meta.statementId,
+    Array.isArray(meta.tables) ? meta.tables.join(' ') : '',
+    meta.signature,
+  ].filter(Boolean).join(' ').toLowerCase();
 }
 
 function filteredGraphNodes() {
   const nodes = Array.isArray(graphState.graph?.nodes) ? graphState.graph.nodes : [];
   const text = String(graphState.search ?? '').trim().toLowerCase();
+  const normalized = normalizeGraphSearch(text);
   const kind = graphState.kind;
   const filtered = nodes.filter((node) => {
     if (kind && node.kind !== kind) return false;
     if (!text) return true;
-    const metaText = node.meta ? JSON.stringify(node.meta) : '';
-    return `${node.name} ${node.id} ${node.file ?? ''} ${metaText}`.toLowerCase().includes(text);
+    const haystack = graphSearchText(node);
+    if (haystack.includes(text)) return true;
+    if (normalized && normalized !== text && haystack.includes(normalized)) return true;
+    if (node.kind === 'endpoint') {
+      const path = String(node.meta?.path ?? '').toLowerCase();
+      if (path && normalized && (path === normalized || path.includes(normalized))) return true;
+    }
+    return false;
   });
   const order = { endpoint: 0, class: 1, method: 2, function: 3, sql: 4, table: 5, file: 6, 'api-call': 7 };
-  filtered.sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9) || a.name.localeCompare(b.name));
+  filtered.sort((a, b) => {
+    if (a.kind === 'endpoint' || b.kind === 'endpoint') {
+      const aExact = normalized && String(a.meta?.path ?? '').toLowerCase() === normalized ? 0 : 1;
+      const bExact = normalized && String(b.meta?.path ?? '').toLowerCase() === normalized ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+    }
+    return (order[a.kind] ?? 9) - (order[b.kind] ?? 9) || a.name.localeCompare(b.name);
+  });
   return filtered;
 }
 
@@ -3372,19 +3415,39 @@ async function buildGraph(mode = 'static') {
   try {
     const result = await api.graph('build', { mode });
     const summary = result?.summary;
-    graphStatusEl.textContent = summary
-      ? `完成：${summary.nodes ?? 0} 节点 / ${summary.edges ?? 0} 边`
-      : '完成';
-    if (result?.agent?.ok === false) {
+    const finalStatus = result?.cancelled
+      ? '生成已停止'
+      : result?.available === false
+        ? (result.status === 'empty'
+          ? '未索引到可用图谱，请检查后端/前端源码目录'
+          : `生成失败：${result.note ?? result.error ?? '未知原因'}`)
+        : (summary ? `完成：${summary.nodes ?? 0} 节点 / ${summary.edges ?? 0} 边` : '完成');
+    graphStatusEl.textContent = finalStatus;
+    if (result?.agent?.cancelled) {
+      graphDetailEl.textContent = '已停止 Agent 复核，保留已生成的静态图谱';
+    } else if (result?.agent?.ok === false) {
       graphDetailEl.textContent = `Agent 复核失败，已保留静态图谱：${result.agent.error ?? '未知错误'}`;
     }
     await loadGraph({ quiet: true });
+    graphStatusEl.textContent = finalStatus;
   } catch (error) {
     graphStatusEl.textContent = `生成失败：${error.message}`;
   } finally {
     graphState.building = false;
     renderProgressSteps(graphProgressEl, graphState.progressSteps, { running: false });
     renderGraphSummary();
+  }
+}
+
+async function stopGraphBuild() {
+  if (!graphState.building) return;
+  graphStopBtn.disabled = true;
+  graphStatusEl.textContent = '正在停止生成…';
+  try {
+    const result = await api.graph('cancel');
+    if (!result?.ok) graphStatusEl.textContent = result?.message ?? '没有正在进行的生成任务';
+  } catch (error) {
+    graphStatusEl.textContent = `停止失败：${error.message}`;
   }
 }
 
@@ -3396,11 +3459,17 @@ graphModal?.addEventListener('click', (event) => {
 graphRefreshBtn?.addEventListener('click', () => { loadGraph().catch(() => {}); });
 graphBuildStaticBtn?.addEventListener('click', () => { buildGraph('static').catch(() => {}); });
 graphBuildAgentBtn?.addEventListener('click', () => { buildGraph('agent').catch(() => {}); });
+graphStopBtn?.addEventListener('click', () => { stopGraphBuild().catch(() => {}); });
 const applyGraphSearch = () => {
   graphState.search = graphSearchInput?.value ?? '';
   graphState.kind = graphKindFilter?.value ?? '';
   renderGraphResults();
 };
+let graphSearchTimer = null;
+graphSearchInput?.addEventListener('input', () => {
+  if (graphSearchTimer) clearTimeout(graphSearchTimer);
+  graphSearchTimer = setTimeout(applyGraphSearch, 120);
+});
 graphSearchInput?.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') applyGraphSearch();
 });

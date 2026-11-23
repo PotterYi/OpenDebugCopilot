@@ -154,6 +154,9 @@ export const api = {
     if (action === 'build') {
       return http('/api/graph/build', { method: 'POST', body: JSON.stringify({ mode: payload.mode ?? 'static' }) });
     }
+    if (action === 'cancel') {
+      throw new Error('停止生成仅桌面版可用');
+    }
     if (action === 'query') {
       return http('/api/graph/query', {
         method: 'POST',

@@ -45,18 +45,18 @@
         <label>后端源码目录
           <input name="sourceRoot" placeholder="../backend-project" />
         </label>
-        <label>构建模型探针根（后端，可选，只读）
-          <input name="buildProbeRoot" placeholder="留空默认使用源码根上一级；仅读取 POM/Gradle/IDE 模块，不搜索源码" />
-        </label>
-        <label>前端构建模型探针根（可选，只读）
-          <input name="frontendBuildProbeRoot" placeholder="留空默认使用前端项目目录；仅读取 package/lock/tsconfig，不搜索源码" />
-        </label>
         <label>前端项目目录（含 package.json）
           <input name="frontendProjectRoot" placeholder="如 ../frontend-project；留空则从前端源码目录向上推断" />
         </label>
         <button id="toggle-advanced" type="button" class="secondary advanced-toggle" aria-expanded="false">高级配置 ▾</button>
         <div id="advanced-config" class="advanced-config" hidden>
           <p class="muted small">以下均为可选配置，留空使用自动推断或默认值。</p>
+        <label>构建模型探针根（后端，可选，只读）
+          <input name="buildProbeRoot" placeholder="留空默认使用源码根上一级；仅读取 POM/Gradle/IDE 模块，不搜索源码" />
+        </label>
+        <label>前端构建模型探针根（可选，只读）
+          <input name="frontendBuildProbeRoot" placeholder="留空默认使用前端项目目录；仅读取 package/lock/tsconfig，不搜索源码" />
+        </label>
           <label>其他后端源码目录（每行一个，可选）
             <textarea name="extraSourceRoots" rows="3" placeholder="默认不扫描；诊断时勾选「同时扫描其他后端源码」才会读取/修改"></textarea>
           </label>
@@ -411,12 +411,13 @@
       <div class="toolbar">
         <button id="graph-build-agent" type="button">Agent 生成/更新</button>
         <button id="graph-build-static" type="button" class="secondary">重新静态索引</button>
+        <button id="graph-stop" type="button" class="secondary" disabled>停止生成</button>
         <button id="graph-refresh" type="button" class="secondary">刷新</button>
         <button id="graph-close" type="button" class="secondary">关闭</button>
       </div>
       <div id="graph-progress" class="diagnose-progress" hidden></div>
       <div class="graph-search-row">
-        <input id="graph-search" class="url-input" placeholder="搜索接口路径、类名、方法、文件或 SQL…" />
+        <input id="graph-search" class="url-input" placeholder="搜索 URL / 接口路径、类名、方法、文件或 SQL…" />
         <select id="graph-kind-filter" title="节点类型">
           <option value="">全部类型</option>
           <option value="endpoint">接口</option>

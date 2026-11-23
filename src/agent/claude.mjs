@@ -1218,11 +1218,25 @@ export function createClaudeAgent({
     };
   };
 
+  let activeSession = null;
+  let cancelRequested = false;
+  const cancel = () => {
+    cancelRequested = true;
+    try {
+      activeSession?.close();
+    } catch {
+      // session may already be closed
+    }
+    return true;
+  };
+
   return {
     id: 'claude',
     configureScope,
+    cancel,
     async diagnose({ question, evidence, tools, budget, memory = null, onToolUse = null, task = 'diagnose' }) {
       const graphTask = task === 'graph';
+      cancelRequested = false;
       const {
         query,
         tool,
@@ -1292,6 +1306,7 @@ export function createClaudeAgent({
         },
       });
 
+      activeSession = session;
       let resultMessage = null;
       let partialText = '';
       const toolUses = new Map();
@@ -1352,6 +1367,10 @@ export function createClaudeAgent({
         }
       } finally {
         clearTimeout(timer);
+        if (activeSession === session) activeSession = null;
+      }
+      if (cancelRequested) {
+        throw new AppError('AGENT_CANCELLED', '已停止生成', { exitCode: 1 });
       }
 
       if (!resultMessage) {

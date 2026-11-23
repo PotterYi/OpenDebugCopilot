@@ -127,7 +127,9 @@ export function describeGraph(bundle, { includePath = true } = {}) {
       status: bundle.status ?? 'error',
       error: bundle.error ?? null,
       message: bundle.message ?? null,
-      summary: null,
+      summary: bundle.graph ? summarizeGraph(bundle.graph) : null,
+      note: bundle.note ?? null,
+      cancelled: Boolean(bundle.cancelled),
     };
   }
   const summary = bundle.graph?.summary ?? summarizeGraph(bundle.graph ?? {});
@@ -151,5 +153,6 @@ export function describeGraph(bundle, { includePath = true } = {}) {
     staleReasons: bundle.staleReasons ?? [],
     ...(includePath && bundle.path ? { path: bundle.path } : {}),
     note: bundle.note ?? null,
+    cancelled: Boolean(bundle.cancelled),
   };
 }

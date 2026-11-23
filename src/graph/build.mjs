@@ -1,7 +1,8 @@
 import { stat } from 'node:fs/promises';
+import { AppError } from '../core/errors.mjs';
 import path from 'node:path';
 import { resolveFrontendProjectRoot } from '../core/frontend-service.mjs';
-import { assembleGraph } from './schema.mjs';
+import { assembleGraph, isUsableGraph } from './schema.mjs';
 import { indexJava } from './java-index.mjs';
 import { indexWeb } from './web-index.mjs';
 import {
@@ -71,31 +72,39 @@ function progressForward(onProgress) {
  * Deterministically rebuild the graph from source. This is local-only and does
  * not call a model; it is safe to run on the first diagnosis.
  */
-export async function buildStaticGraph({ graphsDir, roots, onProgress = null } = {}) {
+export async function buildStaticGraph({ graphsDir, roots, onProgress = null, shouldStop = null } = {}) {
   const normalizedRoots = normalizeGraphRoots(roots);
   if (!graphsDir) throw new Error('graphsDir is required');
   if (!normalizedRoots.backendRoot && !normalizedRoots.frontendRoot) {
     throw new Error('未配置后端或前端源码目录，无法生成代码图谱');
   }
   const progress = progressForward(onProgress);
+  const stopCheck = () => {
+    if (shouldStop?.()) throw new AppError('GRAPH_BUILD_CANCELLED', '图谱生成已停止', { exitCode: 2 });
+  };
   const startedAt = Date.now();
   progress({ label: '生成代码图谱', status: 'start', detail: 'static-index' });
+  stopCheck();
 
   let backend = { nodes: [], edges: [], stats: {}, warnings: [] };
   if (normalizedRoots.backendRoot) {
     backend = await indexJava({
       backendRoot: normalizedRoots.backendRoot,
+      shouldStop,
       onProgress: (event) => progress({ ...event, detail: 'backend' }),
     });
   }
+  stopCheck();
   let frontend = { nodes: [], edges: [], stats: {}, warnings: [] };
   if (normalizedRoots.frontendRoot) {
     frontend = await indexWeb({
       frontendRoot: normalizedRoots.frontendRoot,
       backendGraph: { nodes: backend.nodes, edges: backend.edges },
+      shouldStop,
       onProgress: (event) => progress({ ...event, detail: 'frontend' }),
     });
   }
+  stopCheck();
 
   const head = normalizedRoots.backendRoot ? await gitHead(normalizedRoots.backendRoot) : null;
   const graph = assembleGraph(
@@ -115,6 +124,22 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null } =
       },
     },
   );
+  if (!isUsableGraph(graph)) {
+    progress({
+      label: '未索引到可用图谱',
+      status: 'error',
+      detail: `${graph.summary.nodes} 节点 / ${graph.summary.edges} 边`,
+    });
+    return {
+      available: false,
+      status: 'empty',
+      graph,
+      path: null,
+      stale: false,
+      staleReasons: [],
+      note: '没有索引到可用的接口、方法、前端函数或 SQL；请检查后端/前端源码目录',
+    };
+  }
   const file = await saveGraph(graphsDir, graph);
   progress({
     label: '代码图谱已生成',
@@ -147,7 +172,7 @@ export async function ensureGraphForDiagnosis({ graphsDir, roots, onProgress = n
   const key = graphKey(normalizedRoots);
   try {
     const loaded = await loadGraph(graphsDir, normalizedRoots);
-    if (loaded.found) {
+    if (loaded.found && isUsableGraph(loaded.graph)) {
       const stale = await graphStaleInfo(loaded.graph, normalizedRoots);
       return {
         available: true,
@@ -161,16 +186,25 @@ export async function ensureGraphForDiagnosis({ graphsDir, roots, onProgress = n
           : '已复用代码图谱',
       };
     }
-    if (loaded.error) {
-      // A corrupt cache should not block diagnosis: rebuild once.
-      onProgress?.({ label: '图谱缓存无效，正在重建', status: 'start', detail: loaded.error });
+    if (loaded.error || (loaded.found && !isUsableGraph(loaded.graph))) {
+      // A corrupt or empty cache should not block diagnosis: rebuild once.
+      onProgress?.({
+        label: loaded.error ? '图谱缓存无效，正在重建' : '缓存图谱为空，正在重建',
+        status: 'start',
+        detail: loaded.error ?? null,
+      });
     }
     if (inFlightBuilds.has(key)) return await inFlightBuilds.get(key);
     const task = buildStaticGraph({ graphsDir, roots: normalizedRoots, onProgress })
-      .then((bundle) => ({
-        ...bundle,
-        note: `首次诊断已自动生成代码图谱：${bundle.graph.summary.nodes} 个节点、${bundle.graph.summary.edges} 条边；后续诊断将直接复用`,
-      }))
+      .then((bundle) => (bundle.available
+        ? {
+            ...bundle,
+            note: `首次诊断已自动生成代码图谱：${bundle.graph.summary.nodes} 个节点、${bundle.graph.summary.edges} 条边；后续诊断将直接复用`,
+          }
+        : {
+            ...bundle,
+            note: bundle.note ?? '未索引到可用图谱，本次诊断使用源码搜索',
+          }))
       .catch((error) => ({
         available: false,
         status: 'error',
@@ -199,13 +233,14 @@ export async function loadWorkspaceGraph({ graphsDir, roots } = {}) {
     return { available: false, status: 'missing', graph: null, path: graphFilePath(graphsDir ?? '.', normalizedRoots) };
   }
   const loaded = await loadGraph(graphsDir, normalizedRoots);
-  if (!loaded.found) {
+  if (!loaded.found || !isUsableGraph(loaded.graph)) {
     return {
       available: false,
-      status: loaded.error ? 'error' : 'missing',
+      status: loaded.error ? 'error' : (loaded.found ? 'empty' : 'missing'),
       graph: null,
       path: loaded.path,
       error: loaded.error ?? null,
+      note: loaded.found ? '缓存图谱为空，请重新生成' : null,
     };
   }
   const stale = await graphStaleInfo(loaded.graph, normalizedRoots);

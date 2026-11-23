@@ -52,6 +52,7 @@ const HOST = '127.0.0.1';
 const workspaceSessions = new Map();
 const followUpRunning = new Set();
 let activeService = null;
+let graphBuildState = null;
 
 app.disableHardwareAcceleration();
 app.setName('DebugCopilot');
@@ -453,52 +454,77 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
     if (action === 'query') {
       return service.queryGraph(payload.queryAction ?? 'overview', payload);
     }
+    if (action === 'cancel') {
+      if (!graphBuildState) return { ok: false, message: '没有正在进行的图谱生成任务' };
+      graphBuildState.cancelled = true;
+      if (typeof graphBuildState.agent?.cancel === 'function') {
+        try { graphBuildState.agent.cancel(); } catch { /* ignore */ }
+      }
+      return { ok: true, cancelled: true };
+    }
     if (action === 'build') {
+      if (graphBuildState) throw new Error('已有图谱生成任务正在进行，请先停止或等待完成');
       const mode = payload.mode === 'agent' ? 'agent' : 'static';
+      const state = { cancelled: false, agent: null, mode };
+      graphBuildState = state;
       const send = (progress) => {
         if (!event.sender.isDestroyed()) {
           event.sender.send('dc:graph:event', { ...progress, mode });
         }
       };
-      if (mode === 'static') {
-        send({ id: 'static', label: '重新生成本地静态图谱', status: 'start' });
-        const result = await service.buildGraphStatic();
-        send({
-          id: 'static',
-          label: '静态图谱已生成',
-          status: 'done',
-          detail: `${result.summary?.nodes ?? 0} 节点 / ${result.summary?.edges ?? 0} 边`,
+      try {
+        if (mode === 'static') {
+          send({ id: 'static', label: '重新生成本地静态图谱', status: 'start' });
+          let result;
+          try {
+            result = await service.buildGraphStatic({ shouldStop: () => state.cancelled });
+          } catch (error) {
+            if (error?.code === 'GRAPH_BUILD_CANCELLED' || state.cancelled) {
+              send({ id: 'static', label: '静态图谱生成已停止', status: 'error' });
+              return { available: false, status: 'cancelled', cancelled: true, note: '已停止生成图谱' };
+            }
+            throw error;
+          }
+          send({
+            id: 'static',
+            label: state.cancelled ? '静态图谱生成已停止' : (result.available ? '静态图谱已生成' : '未索引到可用图谱'),
+            status: state.cancelled ? 'error' : (result.available ? 'done' : 'error'),
+            detail: result.summary
+              ? `${result.summary.nodes ?? 0} 节点 / ${result.summary.edges ?? 0} 边`
+              : result.note ?? null,
+          });
+          return { ...result, cancelled: Boolean(state.cancelled) };
+        }
+        const workspace = (await service.getConfig()).workspace;
+        const roots = await service.currentGraphRoots();
+        const auth = smoke ? null : resolveAgentAuth(await service.getAgentAuthRuntime());
+        const baseAgentOptions = agentOptionsFromWorkspace(workspace);
+        const agent = smoke
+          ? createMockAgent()
+          : createClaudeAgent({
+            ...baseAgentOptions,
+            // 图谱构建不设轮次上限；由用户停止或模型自然结束，超时仍生效。
+            maxTurns: null,
+            toolMode: 'readonly',
+            auth,
+          });
+        state.agent = agent;
+        return await buildGraphWithAgent({
+          graphsDir: service.graphsDir,
+          roots,
+          agent,
+          shouldStop: () => state.cancelled,
+          onProgress: send,
+          onToolUse: (tool) => send({
+            id: `tool-${tool?.id ?? 'unknown'}`,
+            label: tool?.name ? `${tool.name}` : '图谱工具调用',
+            status: tool?.stage === 'start' ? 'start' : tool?.error ? 'error' : 'done',
+            detail: tool?.name ?? null,
+          }),
         });
-        return result;
+      } finally {
+        if (graphBuildState === state) graphBuildState = null;
       }
-      const workspace = (await service.getConfig()).workspace;
-      const roots = await service.currentGraphRoots();
-      const auth = smoke ? null : resolveAgentAuth(await service.getAgentAuthRuntime());
-      const baseAgentOptions = agentOptionsFromWorkspace(workspace);
-      const configuredTurns = Number(baseAgentOptions.maxTurns);
-      const graphAgentTurns = Number.isFinite(configuredTurns) && configuredTurns > 0
-        ? Math.min(configuredTurns, 20)
-        : 12;
-      const agent = smoke
-        ? createMockAgent()
-        : createClaudeAgent({
-          ...baseAgentOptions,
-          maxTurns: graphAgentTurns,
-          toolMode: 'readonly',
-          auth,
-        });
-      return buildGraphWithAgent({
-        graphsDir: service.graphsDir,
-        roots,
-        agent,
-        onProgress: send,
-        onToolUse: (tool) => send({
-          id: `tool-${tool?.id ?? 'unknown'}`,
-          label: tool?.name ? `${tool.name}` : '图谱工具调用',
-          status: tool?.stage === 'start' ? 'start' : tool?.error ? 'error' : 'done',
-          detail: tool?.name ?? null,
-        }),
-      });
     }
     throw new Error(`dc:graph: unknown action ${action}`);
   });
@@ -1906,12 +1932,14 @@ async function runSmoke(window, host, service) {
           advancedTogglePresent: Boolean(document.getElementById('toggle-advanced'))
             && Boolean(document.getElementById('advanced-config')),
           advancedHiddenByDefault: document.getElementById('advanced-config')?.hidden === true,
+          buildProbeInAdvanced: Boolean(document.getElementById('advanced-config')?.querySelector('[name="buildProbeRoot"]')),
           extraSourceRootsFieldPresent: Boolean(document.querySelector('[name="extraSourceRoots"]')),
           logParserFieldPresent: Boolean(document.querySelector('[name="logParser"]')),
           modelModalPresent: Boolean(document.getElementById('model-modal')),
           graphUiPresent: Boolean(document.getElementById('graph-modal'))
             && Boolean(document.getElementById('graph-open'))
             && Boolean(document.getElementById('graph-build-agent'))
+            && Boolean(document.getElementById('graph-stop'))
             && Boolean(document.getElementById('graph-results')),
           graphLayering: await (async () => {
             const status = () => window.dc.invoke('dc:browser', { action: 'status' });
@@ -2331,6 +2359,11 @@ async function runSmoke(window, host, service) {
         const logIndex = labels.indexOf('日志');
         return modelMenuIndex >= 0 && graphIndex > modelMenuIndex && (logIndex === -1 || graphIndex < logIndex);
       })(),
+      graphMenuFirst: (() => {
+        const items = Menu.getApplicationMenu()?.items
+          ?.find((item) => item.label === '图谱')?.submenu?.items ?? [];
+        return items[0]?.label === '查看图谱…';
+      })(),
       databaseMenuLeftOfModel: databaseMenuIndex >= 0 && modelMenuIndex >= 0 && databaseMenuIndex < modelMenuIndex,
       databaseModalOpen: Boolean(databaseUi?.open),
       databaseUi,
@@ -2445,6 +2478,14 @@ function installApplicationMenu() {
       label: '图谱',
       submenu: [
         {
+          label: '查看图谱…',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('dc:graph:open');
+            }
+          },
+        },
+        {
           label: '生成/更新图谱（Agent）…',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -2457,14 +2498,6 @@ function installApplicationMenu() {
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('dc:graph:build', { mode: 'static' });
-            }
-          },
-        },
-        {
-          label: '查看图谱…',
-          click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('dc:graph:open');
             }
           },
         },

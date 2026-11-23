@@ -236,3 +236,39 @@ test('agent build keeps the static graph and applies only evidence-backed patche
   assert.ok(loaded.graph.nodes.some((node) => node.id === 'java:com.demo.Extra'));
   assert.equal(loaded.graph.meta.agent.conclusion, '补充了 1 个类节点');
 });
+
+test('an empty source tree is reported as unavailable, not available', async (t) => {
+  const backend = path.join(TMP, 'empty-backend');
+  await mkdir(backend, { recursive: true });
+  const graphsDir = path.join(TMP, 'graphs-empty');
+  const roots = { backendRoot: backend, frontendRoot: null };
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const result = await ensureGraphForDiagnosis({ graphsDir, roots });
+  assert.equal(result.available, false);
+  assert.equal(result.status, 'empty');
+  const loaded = await loadWorkspaceGraph({ graphsDir, roots });
+  assert.equal(loaded.available, false);
+});
+
+test('stopping the agent keeps the static graph and reports cancellation', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-cancel-agent');
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const { buildGraphWithAgent } = await import('../../src/graph/agent-build.mjs');
+  const agent = {
+    id: 'cancel-agent',
+    async diagnose() {
+      const error = new Error('已停止生成');
+      error.code = 'AGENT_CANCELLED';
+      throw error;
+    },
+  };
+  const result = await buildGraphWithAgent({ graphsDir, roots, agent, shouldStop: () => false });
+  assert.equal(result.cancelled, true);
+  assert.equal(result.available, true);
+  assert.equal(result.agent.cancelled, true);
+  const loaded = await loadGraph(graphsDir, roots);
+  assert.equal(loaded.found, true);
+  assert.ok(loaded.graph.summary.nodes > 0);
+});
