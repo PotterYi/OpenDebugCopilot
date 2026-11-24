@@ -13,7 +13,7 @@ import { normalizeSymptomCheck, verificationLevel } from '../core/symptom.mjs';
 import { actionStatusCounts, normalizeActionExecution } from '../core/actions.mjs';
 import { buildStaticGraph, loadWorkspaceGraph, resolveGraphRoots } from '../graph/build.mjs';
 import { describeGraph, graphFilePath, graphKey } from '../graph/store.mjs';
-import { findEndpoints, findSql, graphNeighbors, graphNode, graphPath, traceSymbol } from '../graph/query.mjs';
+import { findEndpoints, findEntries, findSql, graphNeighbors, graphNode, graphPath, traceSymbol } from '../graph/query.mjs';
 
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const DB_QUERY_DIR = 'db-queries';
@@ -466,6 +466,7 @@ export function createService({ root = process.cwd(), configDir, runsDir, secret
       return { available: true, summary: graph.summary, meta: graph.meta ?? {}, roots: graph.roots };
     }
     if (action === 'endpoints') return { available: true, ...findEndpoints(graph, payload) };
+    if (action === 'entries') return { available: true, ...findEntries(graph, payload) };
     if (action === 'trace') return { available: true, ...traceSymbol(graph, payload) };
     if (action === 'sql') return { available: true, ...findSql(graph, payload) };
     if (action === 'neighbors') return { available: true, ...graphNeighbors(graph, payload.nodeId, payload) };

@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.35 |
+| 文档版本 | v1.36 |
 | 更新日期 | 2026-11-18 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -32,7 +32,7 @@
 | 12 | [12-M2验收清单.md](./12-M2验收清单.md) | 自动化验收结果、真实鼠标手工步骤与正向判据、已知限制、验收记录 | 70 |
 | 13 | [13-M2打包评估.md](./13-M2打包评估.md) | M2 打包结论、electron-builder 草案、体积/网络风险、M3 落地步骤 | 81 |
 | 14 | [14-RuoYi靶场部署.md](./14-RuoYi靶场部署.md) | 本地 RuoYi 靶场：选型、Docker/MySQL/Redis、前后端启动、DebugCopilot 配置、验证结果与注意事项 | 219 |
-| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱 P0/P1：模型、静态索引、缓存、方法级链路、堆栈反查、前端 wrapper、工具/UI、验证与限制 | 170 |
+| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱 P0/P1：模型、静态索引、缓存、方法级链路、堆栈反查、前端 wrapper、工具/UI、验证与限制 | 175 |
 
 ## 2. 按问题找文档
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.36 | 2026-11-23 | 图谱入口抽象：新增通用 `entry` 节点，统一“外部请求 → 服务方法”；支持 Dubbo `@DubboService`、旧版 Dubbo `@Service` import 与 `<dubbo:service>` XML；摘要提供 HTTP endpoints / RPC entries 计数；`find_endpoints` 仅在 endpoint>0 时注册，新增 `find_entries`，`find_sql` 仅 SQL>0；全量 455 个测试通过 |
 | v1.35 | 2026-11-23 | 图谱交互修复：Agent 建图取消 20 轮硬上限并增加停止按钮；菜单“查看图谱”置首；搜索支持 URL/路径并输入即搜；构建模型探针移入高级配置；`@Param` 方法参数正则修复；空图/仅文件节点不再标记 available；`WebContentsView` 遮挡弹窗修复；全量 453 个测试通过 |
 | v1.34 | 2026-11-23 | 代码图谱 P1：方法签名/重载/继承/`super` 解析、日志 Java 堆栈帧反查（`trace_symbol({stack})`）、前端函数节点与 页面方法→wrapper→request 调用链；修复内嵌 `WebContentsView` 遮挡图谱弹窗（弹窗打开时隐藏浏览器视图）；RuoYi 图谱 3122 节点 / 5459 边、833 个前端函数、671 条函数调用边，堆栈两帧按行命中；全量 354 个测试通过。详见 15 |
 | v1.33 | 2026-11-23 | 代码图谱 P0：新增 `src/graph/` 静态索引（Spring MVC、接口实现、MyBatis XML、前端 fetch/axios/request）、`configs/code-graph/` 缓存、首次诊断自动建图、`find_endpoints`/`trace_symbol`/`find_sql` 工具、Electron“图谱”菜单与查看器、Agent 证据校验更新；RuoYi 实测 2251 节点 / 3738 边、示例链路直达 `sys_user`。详见 15 |

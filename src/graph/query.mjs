@@ -26,6 +26,7 @@ export function buildGraphIndex(graph = {}) {
     incoming.get(edge.to).push(edge);
   }
   const endpoints = (graph.nodes ?? []).filter((node) => node.kind === 'endpoint');
+  const entries = (graph.nodes ?? []).filter((node) => node.kind === 'entry');
   const classesBySimple = new Map();
   const methodsByName = new Map();
   const nodesByFile = new Map();
@@ -51,6 +52,7 @@ export function buildGraphIndex(graph = {}) {
     outgoing,
     incoming,
     endpoints,
+    entries,
     classesBySimple,
     methodsByName,
     nodesByFile,
@@ -143,6 +145,75 @@ function endpointShape(index, node) {
     line: node.line ?? null,
     frontendCallers: callers,
     chain: handler ? forwardChain(index, handler.id, { maxDepth: 6, maxNodes: 16 }) : [],
+  };
+}
+
+function entryShape(index, node) {
+  const handlerEdge = (index.outgoing.get(node.id) ?? []).find((edge) => edge.kind === 'handled-by');
+  const handler = handlerEdge ? index.nodesById.get(handlerEdge.to) : null;
+  return {
+    id: node.id,
+    protocol: node.meta?.protocol ?? 'rpc',
+    target: node.meta?.service
+      ? `${node.meta.service}#${node.meta.operation ?? ''}`
+      : node.name,
+    service: node.meta?.service ?? null,
+    operation: node.meta?.operation ?? null,
+    signature: node.meta?.signature ?? null,
+    method: node.meta?.operation ?? null,
+    path: null,
+    controller: node.meta?.service ?? null,
+    handler: handler
+      ? { id: handler.id, name: handler.name, file: handler.file, line: handler.line }
+      : null,
+    file: node.file ?? null,
+    line: node.line ?? null,
+    frontendCallers: [],
+    chain: handler ? forwardChain(index, handler.id, { maxDepth: 6, maxNodes: 16 }) : [],
+  };
+}
+
+/**
+ * Generic external-entry lookup. HTTP endpoints and RPC service methods are
+ * both exposed as "external request -> service method".
+ */
+export function findEntries(graph, { protocol = null, target = null, path: rawPath = null, method = null, keyword = null, limit = 10 } = {}) {
+  const index = indexOf(graph);
+  const protocolFilter = protocol ? String(protocol).toLowerCase() : null;
+  const targetText = String(target ?? '').trim().toLowerCase();
+  const keywordText = String(keyword ?? '').trim().toLowerCase();
+  const queryPath = rawPath ? normalizeRoutePath(rawPath) : null;
+  const items = [];
+  for (const node of index.graph.nodes ?? []) {
+    if (node.kind !== 'endpoint' && node.kind !== 'entry') continue;
+    const item = node.kind === 'endpoint' ? endpointShape(index, node) : entryShape(index, node);
+    const protocolName = node.kind === 'endpoint' ? 'http' : String(node.meta?.protocol ?? 'rpc').toLowerCase();
+    if (protocolFilter && protocolName !== protocolFilter) continue;
+    if (method && node.kind === 'endpoint') {
+      const declared = String(node.meta?.http ?? 'ANY').toUpperCase();
+      if (declared !== String(method).toUpperCase() && declared !== 'ANY') continue;
+    }
+    if (queryPath && node.kind === 'endpoint') {
+      const endpointPath = String(node.meta?.path ?? '').toLowerCase();
+      if (endpointPath !== queryPath.toLowerCase() && !endpointPath.includes(queryPath.toLowerCase())) continue;
+    }
+    if (targetText) {
+      const searchTarget = node.kind === 'endpoint'
+        ? `${item.path} ${item.method} ${item.controller ?? ''}`
+        : `${item.service ?? ''}#${item.operation ?? ''} ${item.signature ?? ''}`;
+      if (!searchTarget.toLowerCase().includes(targetText)) continue;
+    }
+    if (keywordText) {
+      const haystack = `${item.target ?? ''} ${item.path ?? ''} ${item.service ?? ''} ${item.operation ?? ''} ${item.file ?? ''} ${node.name}`.toLowerCase();
+      if (!haystack.includes(keywordText)) continue;
+    }
+    items.push({ ...item, protocol: protocolName });
+    if (items.length >= Math.max(1, Math.min(Number(limit) || 10, 50))) break;
+  }
+  return {
+    query: { protocol: protocolFilter, target: targetText || null, path: queryPath, method, keyword: keywordText || null },
+    count: items.length,
+    items,
   };
 }
 
@@ -263,7 +334,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
     for (const node of suffixMatches) {
       if (symbol && !`${node.name} ${node.id}`.toLowerCase().includes(String(symbol).toLowerCase())) continue;
       if (method && !(node.kind === 'method' && node.name.includes(`#${method}@`))) continue;
-      if (['method', 'function', 'class', 'endpoint', 'api-call', 'sql'].includes(node.kind)) add(node);
+      if (['method', 'function', 'class', 'endpoint', 'entry', 'api-call', 'sql'].includes(node.kind)) add(node);
     }
   }
   if (className) {
@@ -290,7 +361,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
   if (symbol) {
     const needle = String(symbol).toLowerCase();
     for (const node of index.graph.nodes ?? []) {
-      if (!['method', 'function', 'class', 'endpoint', 'sql', 'api-call'].includes(node.kind)) continue;
+      if (!['method', 'function', 'class', 'endpoint', 'entry', 'sql', 'api-call'].includes(node.kind)) continue;
       if (node.name.toLowerCase().includes(needle) || node.id.toLowerCase().includes(needle)) add(node);
       if (candidates.length >= 40) break;
     }

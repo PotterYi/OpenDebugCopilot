@@ -256,5 +256,12 @@ export async function loadWorkspaceGraph({ graphsDir, roots } = {}) {
 }
 
 export function summarizeGraphEvidence(bundle) {
-  return describeGraph(bundle, { includePath: false });
+  const info = describeGraph(bundle, { includePath: false });
+  if (info.available && (info.summary?.endpoints ?? 0) === 0) {
+    const rpc = info.summary?.rpcEntries ?? 0;
+    info.note = rpc > 0
+      ? `图谱未包含 HTTP endpoint，包含 ${rpc} 个 RPC/外部入口；请使用 find_entries / trace_symbol 从服务方法定位`
+      : '图谱未包含 HTTP endpoint；请使用 trace_symbol 从服务方法/堆栈定位，或检查 RPC 注解/XML 配置';
+  }
+  return info;
 }

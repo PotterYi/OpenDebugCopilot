@@ -2433,8 +2433,14 @@ function renderDiagnosisGraph(container, result) {
     ['规模', info.summary
       ? `${info.summary.nodes ?? 0} 节点 / ${info.summary.edges ?? 0} 边`
       : '—'],
+    ...(info.summary
+      ? [['入口', `HTTP ${info.summary.endpoints ?? 0} / RPC ${info.summary.rpcEntries ?? 0}`]]
+      : []),
   ];
   if (info.meta?.buildMs != null) rows.push(['构建耗时', `${info.meta.buildMs} ms`]);
+  if (info.summary && (info.summary.endpoints ?? 0) === 0) {
+    rows.push(['提示', '图谱未包含 HTTP endpoint；请用 find_entries / trace_symbol 从 RPC 服务方法或其他入口定位']);
+  }
   if (info.note) rows.push(['说明', info.note]);
   const card = section('代码图谱', kv(rows));
   const actions = el('div', 'toolbar');
@@ -3153,6 +3159,7 @@ function renderConsoleList() {
 
 const GRAPH_KIND_LABELS = {
   endpoint: '接口',
+  entry: '外部入口',
   class: '类',
   method: '方法',
   sql: 'SQL',
@@ -3185,7 +3192,8 @@ function renderGraphSummary() {
     graphSummaryEl.textContent = [
       `节点 ${summary.nodes ?? 0}`,
       `边 ${summary.edges ?? 0}`,
-      `接口 ${summary.nodesByKind?.endpoint ?? 0}`,
+      `HTTP 接口 ${summary.endpoints ?? summary.nodesByKind?.endpoint ?? 0}`,
+      `RPC 入口 ${summary.rpcEntries ?? summary.nodesByKind?.entry ?? 0}`,
       `SQL ${summary.nodesByKind?.sql ?? 0}`,
       `表 ${summary.nodesByKind?.table ?? 0}`,
       `前端调用点 ${summary.nodesByKind?.['api-call'] ?? 0}`,
@@ -3250,7 +3258,7 @@ function filteredGraphNodes() {
     }
     return false;
   });
-  const order = { endpoint: 0, class: 1, method: 2, function: 3, sql: 4, table: 5, file: 6, 'api-call': 7 };
+  const order = { endpoint: 0, entry: 1, class: 2, method: 3, function: 4, sql: 5, table: 6, file: 7, 'api-call': 8 };
   filtered.sort((a, b) => {
     if (a.kind === 'endpoint' || b.kind === 'endpoint') {
       const aExact = normalized && String(a.meta?.path ?? '').toLowerCase() === normalized ? 0 : 1;

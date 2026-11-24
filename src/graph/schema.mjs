@@ -8,6 +8,7 @@ export const GRAPH_VERSION = 1;
 
 export const NODE_KINDS = Object.freeze([
   'endpoint',
+  'entry',
   'class',
   'method',
   'sql',
@@ -36,6 +37,7 @@ export const JAVA_STEREOTYPES = Object.freeze([
   'mapper',
   'repository',
   'component',
+  'provider',
   'other',
 ]);
 
@@ -87,6 +89,7 @@ export function joinRoutePaths(base, tail) {
 export const classNodeId = (fqcn) => `java:${fqcn}`;
 export const methodNodeId = (fqcn, name, line) => `java:${fqcn}#${name}@L${line}`;
 export const endpointNodeId = (method, path) => `http:${String(method || 'ANY').toUpperCase()} ${normalizeRoutePath(path)}`;
+export const entryNodeId = (protocol, key) => `entry:${String(protocol || 'rpc').toLowerCase()}:${key}`;
 export const sqlNodeId = (namespace, statementId, line) => `sql:${namespace}.${statementId}@L${line}`;
 export const tableNodeId = (name) => `table:${String(name ?? '').toLowerCase()}`;
 export const frontendFileNodeId = (relativePath) => `web:${normalizeSlashes(relativePath)}`;
@@ -218,7 +221,7 @@ export function assembleGraph(nodes = [], edges = [], { roots = {}, meta = {} } 
  */
 export function isUsableGraph(graph) {
   if (!graph || !Array.isArray(graph.nodes)) return false;
-  const relevant = graph.nodes.filter((node) => ['endpoint', 'method', 'function', 'sql', 'api-call'].includes(node.kind));
+  const relevant = graph.nodes.filter((node) => ['endpoint', 'entry', 'method', 'function', 'sql', 'api-call'].includes(node.kind));
   return relevant.length > 0;
 }
 
@@ -229,9 +232,14 @@ export function summarizeGraph(graph = {}) {
   for (const edge of graph.edges ?? []) edgesByKind[edge.kind] = (edgesByKind[edge.kind] ?? 0) + 1;
   const edgesByConfidence = {};
   for (const edge of graph.edges ?? []) edgesByConfidence[edge.confidence] = (edgesByConfidence[edge.confidence] ?? 0) + 1;
+  const endpoints = nodesByKind.endpoint ?? 0;
+  const rpcEntries = nodesByKind.entry ?? 0;
   return {
     nodes: graph.nodes?.length ?? 0,
     edges: graph.edges?.length ?? 0,
+    endpoints,
+    rpcEntries,
+    entries: endpoints + rpcEntries,
     nodesByKind,
     edgesByKind,
     edgesByConfidence,

@@ -19,13 +19,22 @@ import { MAX_TOTAL_ITEMS, listEnvelope, pageArgs, pageItems } from '../core/list
 import { boundaryGuidance, createDenialTracker } from './guidance.mjs';
 import { redactSecrets, redactValue } from '../core/redact.mjs';
 import { MAX_TOOL_RESULT_BYTES } from '../core/tool-limits.mjs';
-import { findEndpoints, findSql, traceSymbol } from '../graph/query.mjs';
+import { findEndpoints, findEntries, findSql, traceSymbol } from '../graph/query.mjs';
 
 const DEFAULT_MAX_RESULT_BYTES = MAX_TOOL_RESULT_BYTES;
 const DEFAULT_READ_LINES = 200;
 
 /** Tool definitions exposed to the agent (MCP-shaped). */
 export function toolSpecs({ databases = [], runCommand = null, graph = null } = {}) {
+  const graphCounts = graph
+    ? (graph.nodes ?? []).reduce((counts, node) => {
+      if (node.kind === 'endpoint') counts.endpoints += 1;
+      if (node.kind === 'entry') counts.rpcEntries += 1;
+      if (node.kind === 'sql') counts.sql += 1;
+      return counts;
+    }, { endpoints: 0, rpcEntries: 0, sql: 0 })
+    : { endpoints: 0, rpcEntries: 0, sql: 0 };
+  const graphEntries = graphCounts.endpoints + graphCounts.rpcEntries;
   return [
     {
       name: 'get_logs',
@@ -353,10 +362,10 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
           },
         }]
       : []),
-    ...(graph
+    ...(graph && graphCounts.endpoints > 0
       ? [{
           name: 'find_endpoints',
-          description: 'Query the local code graph for Spring MVC endpoints by HTTP method, URL path or keyword. Returns top candidates with controller file:line, confidence/reason, frontend call sites and the downstream service/mapper/SQL chain. Prefer this over scanning all source when you already have a request method/path.',
+          description: 'Query the local code graph for Spring MVC HTTP endpoints by method, URL path or keyword. Returns top candidates with controller file:line, confidence/reason, frontend call sites and the downstream service/mapper/SQL chain. Only registered when the graph contains HTTP endpoints; use find_entries for RPC/Dubbo.',
           input_schema: {
             type: 'object',
             properties: {
@@ -367,9 +376,30 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
             },
             additionalProperties: false,
           },
-        }, {
+        }]
+      : []),
+    ...(graph && graphEntries > 0
+      ? [{
+          name: 'find_entries',
+          description: 'Query generic external entries: HTTP endpoints and RPC/Dubbo service methods, normalized as "external request -> service method". Use protocol=dubbo/http, target="com.x.UserService#list" or URL path, or keyword. Returns handler file:line and the downstream service/mapper/SQL chain.',
+          input_schema: {
+            type: 'object',
+            properties: {
+              protocol: { type: 'string' },
+              target: { type: 'string' },
+              path: { type: 'string' },
+              method: { type: 'string' },
+              keyword: { type: 'string' },
+              limit: { type: 'integer', minimum: 1, maximum: 50 },
+            },
+            additionalProperties: false,
+          },
+        }]
+      : []),
+    ...(graph
+      ? [{
           name: 'trace_symbol',
-          description: 'Trace a Java class/method, endpoint, frontend function or SQL symbol in the code graph. Returns forward calls to Service/Mapper/SQL/tables, backward callers/frontend call sites and wrapper functions, each with file:line, confidence and reason. Supply stack to map Java stack frames, or one of className+method(+line), file+symbol, or symbol.',
+          description: 'Trace a Java class/method, endpoint, RPC entry, frontend function or SQL symbol in the code graph. Returns forward calls to Service/Mapper/SQL/tables, backward callers/frontend call sites and wrapper functions, each with file:line, confidence and reason. Supply stack to map Java stack frames, or one of className+method(+line), file+symbol, or symbol.',
           input_schema: {
             type: 'object',
             properties: {
@@ -383,7 +413,10 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
             },
             additionalProperties: false,
           },
-        }, {
+        }]
+      : []),
+    ...(graph && graphCounts.sql > 0
+      ? [{
           name: 'find_sql',
           description: 'Find MyBatis XML statements and tables in the code graph by table name, mapper namespace/class or statement id. Returns statement type, file:line, tables and the mapper method. Use query_db only when you need actual rows; find_sql is static metadata.',
           input_schema: {
@@ -1143,6 +1176,18 @@ export function createTools({
               limit: args.limit,
             });
             return spill('find_endpoints', result);
+          }, args),
+
+          find_entries: (args = {}) => safe('find_entries', async () => {
+            const result = findEntries(graph, {
+              protocol: args.protocol,
+              target: args.target,
+              path: args.path,
+              method: args.method,
+              keyword: args.keyword,
+              limit: args.limit,
+            });
+            return spill('find_entries', result);
           }, args),
 
           trace_symbol: (args = {}) => safe('trace_symbol', async () => {

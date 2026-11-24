@@ -991,6 +991,7 @@ button:disabled:hover { filter: grayscale(0.55); }
   background: rgba(79, 140, 255, 0.22);
 }
 .graph-kind-endpoint { background: rgba(91, 214, 147, 0.2); color: #9ff0c1; }
+.graph-kind-entry { background: rgba(255, 210, 120, 0.2); color: #ffe2a8; }
 .graph-kind-sql { background: rgba(255, 193, 94, 0.2); color: #ffd89a; }
 .graph-kind-table { background: rgba(255, 140, 180, 0.2); color: #ffb3cc; }
 .graph-kind-file { background: rgba(150, 160, 190, 0.2); color: #ccd3e6; }

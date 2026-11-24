@@ -16,6 +16,7 @@ const GRAPH_AGENT_TOOLS = new Set([
   'git_status',
   'git_log',
   'git_diff',
+  'find_entries',
   'find_endpoints',
   'trace_symbol',
   'find_sql',
@@ -34,7 +35,7 @@ const UPSERT_SPEC = {
           type: 'object',
           properties: {
             id: { type: 'string' },
-            kind: { enum: ['endpoint', 'class', 'method', 'sql', 'table', 'file', 'function', 'api-call'] },
+            kind: { enum: ['endpoint', 'entry', 'class', 'method', 'sql', 'table', 'file', 'function', 'api-call'] },
             name: { type: 'string' },
             file: { type: 'string' },
             line: { type: 'integer', minimum: 1 },

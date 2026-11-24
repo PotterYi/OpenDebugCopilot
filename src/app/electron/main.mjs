@@ -1429,6 +1429,7 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
           maven_dependencies: '分析 Maven 依赖',
           runtime_classpath: '对比运行 classpath',
           find_endpoints: '查询接口图谱',
+          find_entries: '查询外部入口',
           trace_symbol: '追踪代码链路',
           find_sql: '查找 SQL 映射',
           query_db: '查询数据库',

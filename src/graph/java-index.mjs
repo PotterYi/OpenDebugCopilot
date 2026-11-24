@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   classNodeId,
   endpointNodeId,
+  entryNodeId,
   joinRoutePaths,
   methodNodeId,
   normalizeGraphPath,
@@ -254,10 +255,14 @@ function parseParams(text) {
   return params;
 }
 
-function detectStereotype(annotationNames, fqcn, kind, file) {
+function detectStereotype(annotationNames, fqcn, kind, file, imports = new Set()) {
   const names = new Set(annotationNames);
   if (names.has('RestController') || names.has('Controller')) return { stereotype: 'controller', reason: 'annotation' };
   if (names.has('Service')) return { stereotype: 'service', reason: 'annotation' };
+  if (names.has('DubboService')) return { stereotype: 'provider', reason: 'annotation' };
+  if (names.has('Service') && [...imports].some((name) => /(?:alibaba|apache)\.dubbo\..*annotation\.Service$/.test(name))) {
+    return { stereotype: 'provider', reason: 'dubbo-import' };
+  }
   if (names.has('Mapper')) return { stereotype: 'mapper', reason: 'annotation' };
   if (names.has('Repository')) return { stereotype: 'repository', reason: 'annotation' };
   if (names.has('Component')) return { stereotype: 'component', reason: 'annotation' };
@@ -480,6 +485,7 @@ function parseJavaFile(text, relativeFile) {
   const starts = lineStarts(clean);
   const packageMatch = /\bpackage\s+([A-Za-z_$][\w$.]*)\s*;/.exec(clean);
   const packageName = packageMatch?.[1] ?? '';
+  const imports = new Set([...clean.matchAll(/^\s*import\s+([\w.]+)\s*;/gm)].map((match) => match[1]));
   const classes = [];
 
   CLASS_RE.lastIndex = 0;
@@ -520,6 +526,7 @@ function parseJavaFile(text, relativeFile) {
       clean,
       structural,
       starts,
+      imports,
       methods: [],
       fields: [],
       locals: [],
@@ -729,6 +736,39 @@ function parseMyBatisXml(text, relativeFile, starts) {
   return { nodes, edges, namespace, statements };
 }
 
+function dubboEntrySignature(method) {
+  return `${method.name}(${(method.params ?? []).map((param) => param.type ?? '?').join(',')})`;
+}
+
+function emitDubboEntry({ service, method, file, line, targetFqcn = service, addNode, addEdge }) {
+  const signature = dubboEntrySignature(method);
+  const id = entryNodeId('dubbo', `${service}#${signature}`);
+  addNode({
+    id,
+    kind: 'entry',
+    name: `dubbo ${service}#${signature}`,
+    file,
+    line,
+    meta: {
+      protocol: 'dubbo',
+      service,
+      operation: method.name,
+      signature,
+      fqcn: service,
+    },
+  });
+  addEdge({
+    from: id,
+    to: methodNodeId(targetFqcn, method.name, method.line),
+    kind: 'handled-by',
+    confidence: 'high',
+    reason: 'dubbo-service',
+    file,
+    line,
+  });
+  return id;
+}
+
 /**
  * Build the backend half of the graph from Spring MVC annotations, typed
  * injections/calls and MyBatis XML. Every relationship carries a reason and a
@@ -781,7 +821,7 @@ export async function indexJava({
   }
 
   for (const cls of allClasses) {
-    const { stereotype, reason } = detectStereotype(cls.annotationNames, cls.fqcn, cls.kind, cls.file);
+    const { stereotype, reason } = detectStereotype(cls.annotationNames, cls.fqcn, cls.kind, cls.file, cls.imports);
     cls.stereotype = stereotype;
     cls.stereotypeReason = reason;
     cls.selected = stereotype !== 'other';
@@ -964,6 +1004,16 @@ export async function indexJava({
         }
       }
 
+      // Dubbo/RPC provider methods are generic external entries. The service
+      // name is the implemented interface when available, otherwise the class.
+      if (cls.stereotype === 'provider') {
+        const serviceClass = (cls.implementsTypes ?? [])
+          .map((type) => resolveClass(type))
+          .find((candidate) => candidate && candidate.kind === 'interface');
+        const service = serviceClass?.fqcn ?? cls.fqcn;
+        emitDubboEntry({ service, method, file: cls.file, line: method.line, targetFqcn: cls.fqcn, addNode, addEdge });
+      }
+
       // Typed calls inside this method. Arguments are resolved against the
       // method signature first; ambiguous overloads stay at class level.
       const receiverType = (receiver) => {
@@ -1137,6 +1187,80 @@ export async function indexJava({
           file: relative,
           line: node.line,
         });
+      }
+    }
+  }
+
+  // Spring XML Dubbo providers: <dubbo:service interface="..." ref="..."/>.
+  for (const file of xmlFiles) {
+    stopCheck();
+    const text = await readText(file).catch(() => null);
+    if (!text) continue;
+    const relative = normalizeRel(path.relative(resolvedRoot, file));
+    const starts = lineStarts(text);
+    const serviceRe = /<dubbo:service([^>]*)\/?>/gi;
+    let serviceMatch;
+    while ((serviceMatch = serviceRe.exec(text)) !== null) {
+      const attrs = serviceMatch[1] ?? '';
+      const ifaceMatch = /interface\s*=\s*"([^"]+)"/i.exec(attrs);
+      if (!ifaceMatch) continue;
+      const service = ifaceMatch[1];
+      const iface = resolveClass(service);
+      const line = lineAt(starts, serviceMatch.index);
+      if (iface && !iface.selected) {
+        iface.selected = true;
+        addNode({
+          id: classNodeId(iface.fqcn),
+          kind: 'class',
+          name: iface.fqcn,
+          file: iface.file,
+          line: iface.line,
+          meta: { stereotype: 'service', kind: iface.kind, simpleName: iface.simpleName },
+        });
+        for (const method of iface.methods) {
+          if (method.name === iface.simpleName) continue;
+          addNode({
+            id: methodNodeId(iface.fqcn, method.name, method.line),
+            kind: 'method',
+            name: `${iface.fqcn}#${method.name}`,
+            file: iface.file,
+            line: method.line,
+            meta: {
+              stereotype: 'service',
+              className: iface.simpleName,
+              fqcn: iface.fqcn,
+              params: method.params.length,
+              paramTypes: method.params.map((param) => param.type).filter(Boolean),
+              signature: `${method.name}(${method.params.map((param) => param.type ?? '?').join(', ')})`,
+              startLine: method.line,
+              endLine: method.close > 0 ? lineAt(iface.starts, method.close) : method.line,
+            },
+          });
+          addEdge({
+            from: methodNodeId(iface.fqcn, method.name, method.line),
+            to: classNodeId(iface.fqcn),
+            kind: 'member-of',
+            confidence: 'high',
+            reason: 'class-member',
+            file: iface.file,
+            line: method.line,
+          });
+        }
+      }
+      if (!iface || !Array.isArray(iface.methods) || iface.methods.length === 0) {
+        addNode({
+          id: entryNodeId('dubbo', `${service}#*`),
+          kind: 'entry',
+          name: `dubbo ${service}#*`,
+          file: relative,
+          line,
+          meta: { protocol: 'dubbo', service, operation: '*', signature: '*' },
+        });
+        continue;
+      }
+      for (const method of iface.methods) {
+        if (method.name === iface.simpleName) continue;
+        emitDubboEntry({ service, method, file: relative, line, addNode, addEdge });
       }
     }
   }
