@@ -2002,6 +2002,21 @@ async function runSmoke(window, host, service) {
             const restored = Boolean((await status()).visible);
             return { before, modalOpen, hiddenWhileOpen, restored };
           })(),
+          memoryModalLayout: await (async () => {
+            document.getElementById('memory-open')?.click();
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            const modal = document.querySelector('#memory-modal .memory-modal');
+            const list = document.getElementById('memory-list');
+            const rect = modal?.getBoundingClientRect();
+            const listStyle = list ? getComputedStyle(list) : null;
+            document.getElementById('memory-close')?.click();
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            return {
+              width: Math.round(rect?.width ?? 0),
+              listOverflow: listStyle?.overflowY ?? '',
+              height: Math.round(rect?.height ?? 0),
+            };
+          })(),
           profileBarPresent: Boolean(document.getElementById('profile-select'))
             && Boolean(document.getElementById('profile-save-as')),
           profileModalOpens: (() => {

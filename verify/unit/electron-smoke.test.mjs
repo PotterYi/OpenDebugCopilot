@@ -192,6 +192,8 @@ test('electron shell boots, captures, routes and diagnoses', {
   assert.match(stdout, /"graphMenuRightOfModel":true/);
   assert.match(stdout, /"graphMenuFirst":true/);
   assert.match(stdout, /"buildProbeInAdvanced":true/);
+  assert.ok(smokeResult.memoryModalLayout?.width > 600, JSON.stringify(smokeResult.memoryModalLayout));
+  assert.match(smokeResult.memoryModalLayout?.listOverflow ?? '', /auto|scroll/);
   assert.equal(smokeResult.graphLayering?.modalOpen, true);
   assert.equal(smokeResult.graphLayering?.hiddenWhileOpen, true);
   assert.equal(smokeResult.graphLayering?.restored, smokeResult.graphLayering?.before);
