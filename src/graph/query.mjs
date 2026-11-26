@@ -14,6 +14,16 @@ function routeToRegex(route) {
     .join('/')}$`, 'i');
 }
 
+function routeMatchesPath(route, path) {
+  const regex = routeToRegex(route);
+  if (regex.test(path)) return true;
+  const segments = String(path).split('/').filter(Boolean);
+  for (let i = 0; i < segments.length; i += 1) {
+    if (regex.test(`/${segments.slice(i).join('/')}`)) return true;
+  }
+  return false;
+}
+
 export function buildGraphIndex(graph = {}) {
   const nodesById = new Map();
   const outgoing = new Map();
@@ -184,6 +194,18 @@ export function findEntries(graph, { protocol = null, target = null, path: rawPa
   const keywordText = String(keyword ?? '').trim().toLowerCase();
   const queryPath = rawPath ? normalizeRoutePath(rawPath) : null;
   const items = [];
+  let pathCapable = 0;
+  let skippedNoPath = 0;
+  const pathMatches = (declaredPath, wantedPath) => {
+    if (!declaredPath) return false;
+    const declared = String(declaredPath).toLowerCase();
+    const wanted = String(wantedPath).toLowerCase();
+    if (declared === wanted) return true;
+    if (declared.includes(':')) {
+      return routeMatchesPath(declared, wanted);
+    }
+    return wanted.endsWith(declared) || declared.endsWith(wanted);
+  };
   for (const node of index.graph.nodes ?? []) {
     if (node.kind !== 'endpoint' && node.kind !== 'entry') continue;
     const item = node.kind === 'endpoint' ? endpointShape(index, node) : entryShape(index, node);
@@ -193,9 +215,14 @@ export function findEntries(graph, { protocol = null, target = null, path: rawPa
       const declared = String(node.meta?.http ?? 'ANY').toUpperCase();
       if (declared !== String(method).toUpperCase() && declared !== 'ANY') continue;
     }
-    if (queryPath && node.kind === 'endpoint') {
-      const endpointPath = String(node.meta?.path ?? '').toLowerCase();
-      if (endpointPath !== queryPath.toLowerCase() && !endpointPath.includes(queryPath.toLowerCase())) continue;
+    if (queryPath) {
+      const declaredPath = node.kind === 'endpoint' ? node.meta?.path : node.meta?.path;
+      if (!declaredPath) {
+        skippedNoPath += 1;
+        continue;
+      }
+      pathCapable += 1;
+      if (!pathMatches(declaredPath, queryPath)) continue;
     }
     if (targetText) {
       const searchTarget = node.kind === 'endpoint'
@@ -210,10 +237,16 @@ export function findEntries(graph, { protocol = null, target = null, path: rawPa
     items.push({ ...item, protocol: protocolName });
     if (items.length >= Math.max(1, Math.min(Number(limit) || 10, 50))) break;
   }
+  const warning = queryPath && skippedNoPath > 0
+    ? `path 只对 HTTP/REST 入口有效；已忽略 ${skippedNoPath} 个无路径 RPC 入口`
+    : null;
   return {
     query: { protocol: protocolFilter, target: targetText || null, path: queryPath, method, keyword: keywordText || null },
     count: items.length,
     items,
+    ...(pathCapable > 0 ? { pathCapable } : {}),
+    ...(skippedNoPath > 0 ? { skippedNoPath } : {}),
+    ...(warning ? { warning } : {}),
   };
 }
 
@@ -294,7 +327,7 @@ export function findEndpoints(graph, { method = null, path: rawPath = null, keyw
       } else if (queryPath.endsWith(path) && queryPath.length > path.length) {
         score = 60;
         match = 'path-suffix';
-      } else if (path.includes(':') && routeToRegex(path).test(queryPath)) {
+      } else if (path.includes(':') && routeMatchesPath(path, queryPath)) {
         score = 80;
         match = 'param-path';
       } else {

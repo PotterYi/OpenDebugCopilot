@@ -77,3 +77,81 @@ public interface UserService { Object list(String name); }
   assert.equal(entries.count, 1);
   assert.equal(entries.items[0].handler.name, 'com.demo.UserService#list');
 });
+
+test('indexes JAX-RS @Path on a Dubbo REST provider interface', async (t) => {
+  const backend = path.join(TMP, 'dubbo-rest');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/UserApi.java', `package com.demo;
+import javax.ws.rs.*;
+public interface UserApi {
+    @GET
+    @Path("/{id}")
+    Object get(@PathParam("id") Long id);
+}
+`);
+  await write(backend, 'src/main/java/com/demo/UserResource.java', `package com.demo;
+import org.apache.dubbo.config.annotation.DubboService;
+import javax.ws.rs.Path;
+@DubboService(protocol = "rest")
+@Path("/api/users")
+public class UserResource implements UserApi {
+    public Object get(Long id) { return id; }
+}
+`);
+  const result = await indexJava({ backendRoot: backend });
+  const graph = assembleGraph(result.nodes, result.edges, { roots: { backendRoot: backend } });
+  const summary = summarizeGraph(graph);
+  assert.equal(summary.endpoints, 1);
+  assert.equal(summary.rpcEntries, 0);
+  const endpoint = graph.nodes.find((node) => node.kind === 'endpoint');
+  assert.equal(endpoint.meta.path, '/api/users/:param');
+  assert.equal(endpoint.meta.transport, 'dubbo-rest');
+
+  const byGateway = findEndpoints(graph, { method: 'GET', path: '/gateway/api/users/42' });
+  assert.equal(byGateway.count, 1);
+  const entries = findEntries(graph, { path: '/gateway/api/users/42' });
+  assert.equal(entries.count, 1);
+  assert.equal(entries.skippedNoPath ?? 0, 0);
+});
+
+test('path on pure RPC entries is reported as ignored instead of returning unrelated rows', async (t) => {
+  const backend = path.join(TMP, 'dubbo-rpc-path');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/UserService.java', `package com.demo;
+public interface UserService { Object list(String name); }
+`);
+  await write(backend, 'src/main/java/com/demo/UserServiceImpl.java', `package com.demo;
+import org.apache.dubbo.config.annotation.DubboService;
+@DubboService
+public class UserServiceImpl implements UserService {
+    public Object list(String name) { return name; }
+}
+`);
+  const result = await indexJava({ backendRoot: backend });
+  const graph = assembleGraph(result.nodes, result.edges, { roots: { backendRoot: backend } });
+  const entries = findEntries(graph, { path: '/gateway/unknown' });
+  assert.equal(entries.count, 0);
+  assert.ok(entries.skippedNoPath >= 1);
+  assert.match(entries.warning, /path 只对 HTTP\/REST 入口有效/);
+});
+
+test('legacy Dubbo @Service import wins over Spring @Service', async (t) => {
+  const backend = path.join(TMP, 'dubbo-legacy');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/UserService.java', `package com.demo;
+public interface UserService { Object list(String name); }
+`);
+  await write(backend, 'src/main/java/com/demo/UserServiceImpl.java', `package com.demo;
+import com.alibaba.dubbo.config.annotation.Service;
+@Service
+public class UserServiceImpl implements UserService {
+    public Object list(String name) { return name; }
+}
+`);
+  const result = await indexJava({ backendRoot: backend });
+  const graph = assembleGraph(result.nodes, result.edges, { roots: { backendRoot: backend } });
+  assert.equal(summarizeGraph(graph).rpcEntries, 1);
+});

@@ -38,6 +38,7 @@ export const JAVA_STEREOTYPES = Object.freeze([
   'repository',
   'component',
   'provider',
+  'rest',
   'other',
 ]);
 

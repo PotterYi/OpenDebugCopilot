@@ -258,11 +258,12 @@ function parseParams(text) {
 function detectStereotype(annotationNames, fqcn, kind, file, imports = new Set()) {
   const names = new Set(annotationNames);
   if (names.has('RestController') || names.has('Controller')) return { stereotype: 'controller', reason: 'annotation' };
-  if (names.has('Service')) return { stereotype: 'service', reason: 'annotation' };
   if (names.has('DubboService')) return { stereotype: 'provider', reason: 'annotation' };
+  if (names.has('Path')) return { stereotype: 'rest', reason: 'jax-rs' };
   if (names.has('Service') && [...imports].some((name) => /(?:alibaba|apache)\.dubbo\..*annotation\.Service$/.test(name))) {
     return { stereotype: 'provider', reason: 'dubbo-import' };
   }
+  if (names.has('Service')) return { stereotype: 'service', reason: 'annotation' };
   if (names.has('Mapper')) return { stereotype: 'mapper', reason: 'annotation' };
   if (names.has('Repository')) return { stereotype: 'repository', reason: 'annotation' };
   if (names.has('Component')) return { stereotype: 'component', reason: 'annotation' };
@@ -277,6 +278,23 @@ function detectStereotype(annotationNames, fqcn, kind, file, imports = new Set()
     }
   }
   return { stereotype: 'other', reason: 'none' };
+}
+
+const JAX_RS_HTTP_ANNOTATIONS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']);
+
+function jaxRsMapping(annotations = []) {
+  const paths = [];
+  const http = [];
+  for (const annotation of annotations) {
+    const short = annotation.name.split('.').pop();
+    if (short === 'Path') paths.push(...annotationPaths(annotation.args));
+    if (JAX_RS_HTTP_ANNOTATIONS.has(short)) http.push(short);
+  }
+  return {
+    paths: [...new Set(paths)],
+    http: [...new Set(http)],
+    hasPath: annotations.some((annotation) => annotation.name.split('.').pop() === 'Path'),
+  };
 }
 
 function mappingOf(annotations) {
@@ -894,6 +912,40 @@ export async function indexJava({
   let endpointCount = 0;
   const endpointSeen = new Set();
   const classImports = new Map();
+  const jaxRsPlans = new Map();
+  const jaxRsMethods = new Set();
+
+  // JAX-RS / Dubbo REST plan. Paths live on the interface's @Path and the
+  // method's @Path/@GET, not on Spring annotations, so resolve them before
+  // emitting methods and skip the plain Dubbo RPC entry for REST methods.
+  for (const cls of allClasses) {
+    if (!cls.selected || cls.kind === 'interface') continue;
+    const serviceClass = cls.stereotype === 'provider'
+      ? (cls.implementsTypes ?? []).map((type) => resolveClass(type)).find((candidate) => candidate?.kind === 'interface')
+      : null;
+    const classSource = serviceClass && jaxRsMapping(serviceClass.annotations).hasPath ? serviceClass : cls;
+    const classMapping = jaxRsMapping(classSource.annotations);
+    for (const method of cls.methods) {
+      if (method.name === cls.simpleName) continue;
+      const interfaceMethod = serviceClass?.methods?.find((candidate) => candidate.name === method.name
+        && (candidate.params?.length ?? 0) === (method.params?.length ?? 0));
+      const ifaceMapping = jaxRsMapping(interfaceMethod?.annotations ?? []);
+      const ownMapping = jaxRsMapping(method.annotations);
+      const methodMapping = (ifaceMapping.http.length > 0 || ifaceMapping.hasPath) ? ifaceMapping : ownMapping;
+      if (!classMapping.hasPath && !methodMapping.hasPath) continue;
+      if (methodMapping.http.length === 0) continue;
+      const service = serviceClass?.fqcn ?? cls.fqcn;
+      const key = `${cls.fqcn}@L${method.line}`;
+      jaxRsPlans.set(key, {
+        service,
+        transport: serviceClass ? 'dubbo-rest' : 'jax-rs',
+        classPaths: classMapping.paths.length > 0 ? classMapping.paths : [''],
+        methodPaths: methodMapping.paths.length > 0 ? methodMapping.paths : [''],
+        http: methodMapping.http,
+      });
+      jaxRsMethods.add(key);
+    }
+  }
 
   // Emit class/method/injection/call nodes+edges.
   for (const cls of allClasses) {
@@ -1004,9 +1056,48 @@ export async function indexJava({
         }
       }
 
+      const jaxRsPlan = jaxRsPlans.get(`${cls.fqcn}@L${method.line}`);
+      if (jaxRsPlan) {
+        for (const base of jaxRsPlan.classPaths) {
+          for (const tail of jaxRsPlan.methodPaths) {
+            const fullPath = joinRoutePaths(base, tail);
+            for (const http of jaxRsPlan.http) {
+              let endpointId = endpointNodeId(http, fullPath);
+              if (endpointSeen.has(endpointId)) endpointId = `${endpointId}#${cls.fqcn}@L${method.line}`;
+              endpointSeen.add(endpointId);
+              addNode({
+                id: endpointId,
+                kind: 'endpoint',
+                name: `${http} ${fullPath}`,
+                file: cls.file,
+                line: method.line,
+                meta: {
+                  http,
+                  path: fullPath,
+                  controller: jaxRsPlan.service,
+                  handler: method.name,
+                  source: jaxRsPlan.transport,
+                  transport: jaxRsPlan.transport,
+                },
+              });
+              addEdge({
+                from: endpointId,
+                to: methodNodeId(cls.fqcn, method.name, method.line),
+                kind: 'handled-by',
+                confidence: 'high',
+                reason: jaxRsPlan.transport === 'dubbo-rest' ? 'dubbo-rest' : 'jax-rs',
+                file: cls.file,
+                line: method.line,
+              });
+              endpointCount += 1;
+            }
+          }
+        }
+      }
+
       // Dubbo/RPC provider methods are generic external entries. The service
       // name is the implemented interface when available, otherwise the class.
-      if (cls.stereotype === 'provider') {
+      if (cls.stereotype === 'provider' && !jaxRsMethods.has(`${cls.fqcn}@L${method.line}`)) {
         const serviceClass = (cls.implementsTypes ?? [])
           .map((type) => resolveClass(type))
           .find((candidate) => candidate && candidate.kind === 'interface');

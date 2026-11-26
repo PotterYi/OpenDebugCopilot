@@ -381,7 +381,7 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
     ...(graph && graphEntries > 0
       ? [{
           name: 'find_entries',
-          description: 'Query generic external entries: HTTP endpoints and RPC/Dubbo service methods, normalized as "external request -> service method". Use protocol=dubbo/http, target="com.x.UserService#list" or URL path, or keyword. Returns handler file:line and the downstream service/mapper/SQL chain.',
+          description: 'Query generic external entries: HTTP endpoints and RPC/Dubbo service methods, normalized as "external request -> service method". Use protocol=dubbo/http, target="com.x.UserService#list" or URL path, or keyword. path only applies to HTTP/REST entries; RPC entries without a path are skipped and reported in warning/skippedNoPath. Returns handler file:line and the downstream service/mapper/SQL chain.',
           input_schema: {
             type: 'object',
             properties: {
