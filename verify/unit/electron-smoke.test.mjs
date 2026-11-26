@@ -648,9 +648,10 @@ test('renders full fixes and chat in the history tab with actions only on the la
   await writeFile(path.join(runDir, 'meta.json'), JSON.stringify({
     runId, scenario: 'history-test', driver: 'capture', agent: 'mock', mode: 'mock',
     startedAt: now, endedAt: now + 10, durationMs: 10, question: 'history render',
+    verificationStatus: 'failed',
   }), 'utf8');
   await writeFile(path.join(runDir, 'result.json'), JSON.stringify({
-    meta: { runId, scenario: 'history-test', driver: 'capture', agent: 'mock', mode: 'mock', durationMs: 10, fixRoots: { sourceRoot: null, frontendSourceRoot: null } },
+    meta: { runId, scenario: 'history-test', driver: 'capture', agent: 'mock', mode: 'mock', durationMs: 10, verificationStatus: 'failed', fixRoots: { sourceRoot: null, frontendSourceRoot: null } },
     request: { method: 'POST', url: 'http://localhost:8080/api/order' },
     response: { status: 500, durationMs: 12 },
     logs: { count: 1 },
@@ -729,6 +730,20 @@ test('renders full fixes and chat in the history tab with actions only on the la
     result.oldActionButtons = assistants.slice(0, -1).reduce((sum, node) => sum + actionCount(node), 0);
     result.latestActionButtons = assistants.length > 0 ? actionCount(assistants[assistants.length - 1]) : 0;
 
+    const symptomPass = [...document.querySelectorAll('#report .symptom-check button')]
+      .find((button) => button.textContent.includes('症状已消失'));
+    if (symptomPass) {
+      symptomPass.click();
+      const symptomDeadline = Date.now() + 5000;
+      while (Date.now() < symptomDeadline) {
+        const text = document.querySelector('#runs li[data-run-id="run-history"]')?.textContent ?? '';
+        if (text.includes('症状已确认')) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      result.symptomListTagUpdated = (document.querySelector('#runs li[data-run-id="run-history"]')?.textContent ?? '').includes('症状已确认');
+      result.symptomListTagCount = document.querySelectorAll('#runs li[data-run-id="run-history"] .badge').length;
+    }
+
     const remove = document.querySelector('#runs .run-delete');
     if (!remove) return { ...result, deleted: false, reason: 'delete button missing' };
     window.confirm = () => true;
@@ -770,6 +785,8 @@ test('renders full fixes and chat in the history tab with actions only on the la
   assert.equal(smoke.uiEvalResult.oldActionButtons, 0);
   assert.ok(smoke.uiEvalResult.latestActionButtons > 0);
   assert.equal(smoke.uiEvalResult.symptomCheckCount, 1);
+  assert.equal(smoke.uiEvalResult.symptomListTagUpdated, true);
+  assert.ok(smoke.uiEvalResult.symptomListTagCount >= 2);
   assert.equal(smoke.uiEvalResult.followupProgressPresent, true);
   assert.match(smoke.uiEvalResult.reportClass, /diagnose-card/);
   assert.doesNotMatch(smoke.uiEvalResult.reportClass, /muted/);

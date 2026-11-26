@@ -795,16 +795,21 @@ async function loadRuns() {
       if (run.workspaceSessionStatus === 'pending') {
         head.append(el('span', 'badge error', '待决定'));
       }
-      if (run.verificationStatus === 'failed') {
+      if (run.verificationLevel === 'verified') {
+        head.append(el('span', 'badge ok', '已验证'));
+      } else if (run.symptomStatus === 'passed') {
+        head.append(el('span', 'badge ok', '症状已确认'));
+        if (run.verificationStatus === 'failed' || run.testStatus === 'failed') {
+          head.append(el('span', 'badge error', '构建/测试失败'));
+        }
+      } else if (run.symptomStatus === 'failed') {
+        head.append(el('span', 'badge error', '症状仍存在'));
+      } else if (run.verificationStatus === 'failed') {
         head.append(el('span', 'badge error', '验证失败'));
       } else if (run.testStatus === 'failed') {
         head.append(el('span', `badge${run.testBlocking ? ' error' : ''}`.trim(), run.testBlocking ? '测试失败（已阻断）' : '测试失败（未阻断）'));
-      } else if (run.verificationLevel === 'verified') {
-        head.append(el('span', 'badge ok', '已验证'));
       } else if (run.verificationLevel === 'symptom-verified') {
         head.append(el('span', 'badge ok', '症状已确认'));
-      } else if (run.symptomStatus === 'failed') {
-        head.append(el('span', 'badge error', '症状仍存在'));
       } else if (run.symptomStatus === 'pending') {
         head.append(el('span', 'badge', '症状待确认'));
       }
@@ -1857,6 +1862,7 @@ function renderSymptomCheck(result, view) {
             view.response.report = updated.report;
           }
           renderRunInto(view);
+          await loadRuns();
           setStatus(`症状验证已标记为：${symptomStatusMeta(updated.result?.symptomCheck).label}`, 'ok');
         } catch (error) {
           setStatus(`更新症状验证失败：${error.message}`, 'error');
