@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.37 |
+| 文档版本 | v1.38 |
 | 更新日期 | 2026-11-18 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.38 | 2026-11-26 | 工作区自动收尾：新诊断/继续诊断开始前自动 keep 忘记确认的旧 workspace journal（保留文件并释放锁），排除当前活动诊断/追问；进度条提示；新增 workspace-recovery 2 个测试，全量 460 个测试通过 |
 | v1.37 | 2026-11-24 | 图谱入口增强：支持 Dubbo REST / JAX-RS 接口 `@Path` + HTTP 方法注解，生成带路径 endpoint，网关 URL 可按参数化后缀匹配；`find_entries({path})` 对无路径 RPC 入口显式返回 warning/skippedNoPath；修正旧版 Dubbo `@Service` 与 Spring `@Service` 的识别顺序；全量 458 个测试通过 |
 | v1.36 | 2026-11-23 | 图谱入口抽象：新增通用 `entry` 节点，统一“外部请求 → 服务方法”；支持 Dubbo `@DubboService`、旧版 Dubbo `@Service` import 与 `<dubbo:service>` XML；摘要提供 HTTP endpoints / RPC entries 计数；`find_endpoints` 仅在 endpoint>0 时注册，新增 `find_entries`，`find_sql` 仅 SQL>0；全量 455 个测试通过 |
 | v1.35 | 2026-11-23 | 图谱交互修复：Agent 建图取消 20 轮硬上限并增加停止按钮；菜单“查看图谱”置首；搜索支持 URL/路径并输入即搜；构建模型探针移入高级配置；`@Param` 方法参数正则修复；空图/仅文件节点不再标记 available；`WebContentsView` 遮挡弹窗修复；全量 453 个测试通过 |

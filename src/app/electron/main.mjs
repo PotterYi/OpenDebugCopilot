@@ -39,6 +39,8 @@ import {
   restoreWorkspaceJournalFile,
 } from '../../core/inplace-session.mjs';
 import { resolveAgentAuth } from '../../core/agent-auth.mjs';
+import { newRunId } from '../../core/ids.mjs';
+import { autoKeepForgottenWorkspaceSessions as runWorkspaceAutoKeep } from '../workspace-recovery.mjs';
 import { deleteRunWithWorkspacePolicy } from '../../core/run-delete.mjs';
 import { createMockAgent } from '../../agent/mock.mjs';
 import { createClaudeAgent } from '../../agent/claude.mjs';
@@ -51,6 +53,7 @@ const ROOT = path.resolve(HERE, '../../..');
 const HOST = '127.0.0.1';
 const workspaceSessions = new Map();
 const followUpRunning = new Set();
+const activeDiagnoses = new Set();
 let activeService = null;
 let graphBuildState = null;
 
@@ -230,6 +233,24 @@ async function finalizeWorkspaceSession(service, runId, action) {
     restored: outcome?.restored ?? [],
     workspaceSession: result?.agent?.workspaceSession ?? null,
   };
+}
+
+/**
+ * A user who forgot to click keep/discard must not block the next diagnosis.
+ * Before starting a new run, auto-keep any pending/editing journal that is not
+ * owned by an active diagnosis in this process. Keeping is non-destructive:
+ * files stay as-is, the lock is released, and history is marked kept.
+ */
+async function autoKeepForgottenWorkspaceSessions(service, excludeRunIds = new Set()) {
+  const result = await runWorkspaceAutoKeep({
+    runsRoot: service.runsRoot,
+    excludeRunIds,
+    finalize: (runId) => finalizeWorkspaceSession(service, runId, 'keep'),
+  });
+  if (result.scanError) log.warn('[workspace] pending journal scan failed:', result.scanError);
+  if (result.kept.length > 0) log.info(`[workspace] auto-kept ${result.kept.length} forgotten session(s): ${result.kept.join(', ')}`);
+  if (result.failed.length > 0) log.warn(`[workspace] auto-keep failed for ${result.failed.length} session(s): ${result.failed.map((item) => `${item.runId}=${item.error}`).join('; ')}`);
+  return result;
 }
 
 /**
@@ -1121,6 +1142,9 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
   });
 
   handle('dc:diagnose', async (event, payload = {}) => {
+    const runId = payload.runId ? String(payload.runId) : newRunId();
+    activeDiagnoses.add(runId);
+    try {
     const host = getHost();
     if (!host) throw new Error('browser host is not ready');
     const workspace = (await service.getConfig()).workspace;
@@ -1225,6 +1249,26 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
         });
       }
     };
+    const autoKept = await autoKeepForgottenWorkspaceSessions(
+      service,
+      new Set([...activeDiagnoses, ...followUpRunning]),
+    );
+    if (autoKept.kept.length > 0) {
+      sendProgress({
+        id: 'workspace-auto-keep',
+        label: '已自动保留上次未确认的工作区修改',
+        status: 'done',
+        detail: `${autoKept.kept.length} 个诊断：${autoKept.kept.join(', ')}`,
+      });
+    }
+    if (autoKept.failed.length > 0) {
+      sendProgress({
+        id: 'workspace-auto-keep',
+        label: '部分旧工作区修改无法自动保留',
+        status: 'error',
+        detail: autoKept.failed.map((item) => `${item.runId}: ${item.error}`).join('；'),
+      });
+    }
     let databaseConfig = { activeId: null, connections: [] };
     try {
       databaseConfig = await service.getDiagnosisDatabases();
@@ -1244,6 +1288,7 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
         workspace,
         root: ROOT,
         runsDir: service.runsRoot,
+        runId,
         question: payload.question ?? '',
         triage: payload.triage ?? null,
         recheck: payload.recheck ?? 1,
@@ -1284,6 +1329,9 @@ function registerIpc(service, getHost, getRouter, setRules, getDevServer) {
         at: Date.now(),
       });
       throw error;
+    }
+    } finally {
+      activeDiagnoses.delete(runId);
     }
   });
 
