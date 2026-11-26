@@ -1899,8 +1899,6 @@ function renderHistoryThread(view, result) {
   const container = view.container;
   container.classList.add('history-thread-card');
   const thread = el('div', 'history-thread');
-  const symptomBlock = renderSymptomCheck(result, view);
-  if (symptomBlock) container.append(symptomBlock);
   const conversation = conversationFor(result);
   if (conversation.length === 0 && result.agent) {
     conversation.push({ role: 'assistant', agent: result.agent, text: result.agent.conclusion ?? '' });
@@ -2526,8 +2524,12 @@ function renderRunBody(container, result, agent, view, { readOnly = false, showH
   if (triage?.note) triageRows.push(['备注', triage.note]);
   container.append(section('诊断前提', kv(triageRows)));
 
-  const symptomBlock = renderSymptomCheck(result, view);
-  if (symptomBlock) container.append(symptomBlock);
+  // Symptom verification belongs to the run (not every historical turn).
+  // Only render it in the latest assistant message; history calls pass readOnly=true.
+  if (!readOnly) {
+    const symptomBlock = renderSymptomCheck(result, view);
+    if (symptomBlock) container.append(symptomBlock);
+  }
 
   const memory = result.meta?.memory;
   const memoryUsed = Array.isArray(memory?.used) ? memory.used : [];

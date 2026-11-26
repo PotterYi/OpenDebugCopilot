@@ -655,6 +655,7 @@ test('renders full fixes and chat in the history tab with actions only on the la
     response: { status: 500, durationMs: 12 },
     logs: { count: 1 },
     threads: { total: 1 },
+    symptomCheck: { status: 'pending', method: 'manual', steps: ['重新请求 /api/order'], expected: 'HTTP 200' },
     agent: {
       conclusion: '历史诊断结论',
       evidenceRefs: [{ type: 'request', ref: 'request' }],
@@ -700,6 +701,7 @@ test('renders full fixes and chat in the history tab with actions only on the la
       )).length,
       followupProgressPresent: Boolean(document.querySelector('#report .followup-progress')),
       reportClass: document.getElementById('report').className,
+      symptomCheckCount: document.querySelectorAll('#report .symptom-check').length,
     };
 
     const chatInput = document.querySelector('#report .chat-input');
@@ -767,6 +769,7 @@ test('renders full fixes and chat in the history tab with actions only on the la
   assert.ok(smoke.uiEvalResult.actionButtons > 0);
   assert.equal(smoke.uiEvalResult.oldActionButtons, 0);
   assert.ok(smoke.uiEvalResult.latestActionButtons > 0);
+  assert.equal(smoke.uiEvalResult.symptomCheckCount, 1);
   assert.equal(smoke.uiEvalResult.followupProgressPresent, true);
   assert.match(smoke.uiEvalResult.reportClass, /diagnose-card/);
   assert.doesNotMatch(smoke.uiEvalResult.reportClass, /muted/);
