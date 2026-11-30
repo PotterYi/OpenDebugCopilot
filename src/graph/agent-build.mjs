@@ -258,7 +258,7 @@ export async function buildGraphWithAgent({
     });
     const additions = diffAgentIncrements(beforeAgent, bundle.graph);
     const appended = appendOverlay(bundle.overlay, additions, {
-      allowedNodeIds: new Set((beforeAgent.nodes ?? []).map((node) => node.id)),
+      allowedNodes: beforeAgent.nodes ?? [],
     });
     appended.overlay.agent = {
       at: new Date().toISOString(),
@@ -273,11 +273,12 @@ export async function buildGraphWithAgent({
     const addedNodes = appended.addedNodes;
     const addedEdges = appended.addedEdges;
     bundle.graph.generatedAt = new Date().toISOString();
+    const { pruned: _prunedStaticOverlay, ...staticOverlayCounts } = bundle.overlayStats ?? {};
     bundle.graph.meta = {
       ...(bundle.graph.meta ?? {}),
       overlay: {
         ...overlaySummary(bundle.overlay),
-        ...(bundle.overlayStats ?? {}),
+        ...staticOverlayCounts,
         agent: bundle.overlay.agent,
       },
       agent: bundle.overlay.agent,

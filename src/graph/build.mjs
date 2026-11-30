@@ -158,7 +158,7 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
       const additions = diffAgentIncrements(graph, previousView);
       if (additions.nodes.length > 0 || additions.edges.length > 0) {
         const migrated = appendOverlay(null, additions, {
-          allowedNodeIds: new Set(graph.nodes.map((node) => node.id)),
+          allowedNodes: graph.nodes,
         });
         migrated.overlay.agent = previousGraph.meta.agent ?? migrated.overlay.agent;
         await saveOverlay(graphsDir, normalizedRoots, migrated.overlay);
@@ -176,9 +176,19 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
   let overlayStats = { mergedNodes: 0, mergedEdges: 0, skippedEdges: 0, skippedNodes: 0 };
   if (loadedOverlay.found) {
     overlayStats = mergeOverlay(graph, loadedOverlay.overlay);
+    if (overlayStats.skippedNodes > 0 || overlayStats.skippedEdges > 0) {
+      const prunedOverlay = {
+        ...loadedOverlay.overlay,
+        nodes: overlayStats.pruned?.nodes ?? [],
+        edges: overlayStats.pruned?.edges ?? [],
+      };
+      await saveOverlay(graphsDir, normalizedRoots, prunedOverlay);
+      loadedOverlay.overlay = prunedOverlay;
+    }
+    const { pruned: _prunedOverlay, ...overlayCounts } = overlayStats;
     graph.meta.overlay = {
       ...overlaySummary(loadedOverlay.overlay),
-      ...overlayStats,
+      ...overlayCounts,
       agent: loadedOverlay.overlay.agent ?? null,
     };
     if (loadedOverlay.overlay.agent) graph.meta.agent = loadedOverlay.overlay.agent;

@@ -77,7 +77,7 @@ DebugCopilot 想解决的就是这一段。
 | 证据聚合 | 请求、响应、日志、线程、前端错误、源码与元素信息统一成证据包 |
 | 代码图谱 | 本地静态索引请求/页面 → Controller/Service/Mapper/SQL/表；支持 Spring MVC、Dubbo/RPC、JAX-RS REST、MyBatis-Plus 与前端 wrapper 链路，并提供 `find_entries`/`trace_symbol`/`find_sql` 工具 |
 | 堆栈反查 | 把 Java 堆栈帧映射到方法、Controller/入口、Mapper 与表，并自动过滤 ResultModel 等噪声调用 |
-| 图谱维护 | 文件/目录签名判定过期自动重建；Agent 增量独立 overlay，重建/升级不丢失；诊断摘要展示静态边/Agent 边 |
+| 图谱维护 | 文件/目录签名判定过期自动重建；Agent 增量独立 overlay，重建/升级不丢失；迁移/合并按去行号身份判重，避免源码插行导致普通节点被误迁；摘要展示静态边/Agent 边 |
 | 元素视野 | 点选页面元素，提取组件、样式、附近请求，并围绕元素做诊断 |
 | AI 诊断 | Claude Agent SDK 输出结论、证据引用、修复建议与风险等级 |
 | 原地会话 | Git 工程真实施工，带 prewrite 快照、journal、仓库锁与崩溃恢复 |

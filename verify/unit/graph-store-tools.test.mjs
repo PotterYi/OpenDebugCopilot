@@ -7,7 +7,7 @@ import { describeGraph, graphFilePath, graphKey, graphStaleInfo, loadGraph, save
 import { assembleGraph } from '../../src/graph/schema.mjs';
 import { createTools, toolSpecs } from '../../src/tools/index.mjs';
 import { findEndpoints } from '../../src/graph/query.mjs';
-import { loadOverlay, overlayFilePath } from '../../src/graph/overlay.mjs';
+import { loadOverlay, overlayFilePath, saveOverlay } from '../../src/graph/overlay.mjs';
 import { tempDir } from './tmp.mjs';
 
 const TMP = tempDir('graph-store-tools-test');
@@ -370,4 +370,85 @@ test('migrates agent edges from a pre-overlay cache before static rebuild', asyn
   const overlay = await loadOverlay(graphsDir, roots);
   assert.equal(overlay.found, true);
   assert.ok(overlay.overlay.nodes.some((node) => node.id === legacyNode.id));
+});
+
+
+test('line-shifted legacy nodes are not migrated as agent increments', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-lines');
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const built = await ensureGraphForDiagnosis({ graphsDir, roots });
+  const legacyMethod = built.graph.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserController#list'));
+  const oldId = legacyMethod.id;
+  const shiftedId = oldId.replace(/@L\d+$/, '@L9999');
+  for (const node of built.graph.nodes) if (node.id === oldId) node.id = shiftedId;
+  for (const edge of built.graph.edges) {
+    if (edge.from === oldId) edge.from = shiftedId;
+    if (edge.to === oldId) edge.to = shiftedId;
+  }
+  const agentNode = {
+    id: 'java:com.demo.RealAgentNode',
+    kind: 'class',
+    name: 'com.demo.RealAgentNode',
+    file: 'src/main/java/com/demo/RealAgentNode.java',
+    line: 1,
+    meta: { origin: 'agent' },
+  };
+  built.graph.nodes.push(agentNode);
+  built.graph.edges.push({
+    from: agentNode.id,
+    to: 'java:com.demo.UserController',
+    kind: 'calls',
+    confidence: 'high',
+    reason: 'agent-evidence',
+    file: agentNode.file,
+    line: 1,
+    meta: { origin: 'agent' },
+  });
+  built.graph.meta.agent = { at: new Date().toISOString(), addedNodes: 1, addedEdges: 1 };
+  await writeFile(graphFilePath(graphsDir, roots), JSON.stringify({ ...built.graph, version: 1 }), 'utf8');
+  await rm(overlayFilePath(graphsDir, roots), { force: true });
+
+  const rebuilt = await buildStaticGraph({ graphsDir, roots });
+  const sameName = rebuilt.graph.nodes.filter((node) => node.kind === 'method' && node.name.endsWith('UserController#list'));
+  assert.equal(sameName.length, 1, JSON.stringify(sameName.map((node) => node.id)));
+  assert.ok(rebuilt.graph.nodes.some((node) => node.id === agentNode.id));
+  const overlay = await loadOverlay(graphsDir, roots);
+  assert.ok(overlay.overlay.nodes.some((node) => node.id === agentNode.id));
+  assert.ok(!overlay.overlay.nodes.some((node) => node.id === shiftedId));
+  assert.ok(!overlay.overlay.nodes.some((node) => node.name.endsWith('UserController#list')));
+});
+
+test('overlay merge deduplicates static nodes by identity and prunes the overlay', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-overlay-dedupe');
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const built = await ensureGraphForDiagnosis({ graphsDir, roots });
+  const method = built.graph.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserController#list'));
+  const duplicate = {
+    ...method,
+    id: method.id.replace(/@L\d+$/, '@L8888'),
+    line: 8888,
+    meta: { ...(method.meta ?? {}), origin: 'agent' },
+  };
+  await saveOverlay(graphsDir, roots, {
+    nodes: [duplicate],
+    edges: [{
+      from: duplicate.id,
+      to: 'java:com.demo.Userservice',
+      kind: 'calls',
+      confidence: 'high',
+      reason: 'agent-evidence',
+      file: duplicate.file,
+      line: 8888,
+    }],
+  });
+  const rebuilt = await buildStaticGraph({ graphsDir, roots });
+  const sameName = rebuilt.graph.nodes.filter((node) => node.kind === 'method' && node.name.endsWith('UserController#list'));
+  assert.equal(sameName.length, 1, JSON.stringify(sameName.map((node) => node.id)));
+  const overlay = await loadOverlay(graphsDir, roots);
+  assert.equal(overlay.overlay.nodes.length, 0);
+  assert.equal(overlay.overlay.edges.length, 0);
 });

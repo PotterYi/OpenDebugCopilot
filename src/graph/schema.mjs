@@ -4,7 +4,7 @@
  * from both the Electron main process and unit tests.
  */
 
-export const GRAPH_VERSION = 3;
+export const GRAPH_VERSION = 4;
 
 export const NODE_KINDS = Object.freeze([
   'endpoint',
@@ -98,6 +98,23 @@ export const frontendFileNodeId = (relativePath) => `web:${normalizeSlashes(rela
 export const apiCallNodeId = (relativePath, line, seq) => `api-call:${normalizeSlashes(relativePath)}@L${line}#${seq}`;
 export const webFunctionNodeId = (relativePath, name, line) => `web-fn:${normalizeSlashes(relativePath)}#${name}@L${line}`;
 export const fileNodeId = (relativePath) => `file:${normalizeSlashes(relativePath)}`;
+
+/**
+ * Identity key independent of source line numbers. Node ids embed @L<line> for
+ * stable jumps, but line shifts must not turn an existing node into an Agent
+ * addition during overlay migration/merge.
+ */
+export function nodeIdentityKey(node) {
+  if (!node?.id) return '';
+  const id = String(node.id);
+  const kind = String(node.kind ?? '');
+  if (kind === 'api-call') {
+    const meta = node.meta ?? {};
+    return `api-call|${node.file ?? ''}|${meta.method ?? ''}|${meta.path ?? meta.raw ?? ''}`;
+  }
+  if (kind === 'endpoint' || kind === 'entry') return `${kind}|${id}`;
+  return `${kind}|${id.replace(/@L\d+$/, '')}`;
+}
 
 function cleanMeta(meta) {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
