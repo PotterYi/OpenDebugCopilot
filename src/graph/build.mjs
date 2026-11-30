@@ -146,6 +146,7 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
         const migrated = appendOverlay(null, additions, {
           allowedNodeIds: new Set(graph.nodes.map((node) => node.id)),
         });
+        migrated.overlay.agent = previous.graph.meta.agent ?? migrated.overlay.agent;
         await saveOverlay(graphsDir, normalizedRoots, migrated.overlay);
         loadedOverlay = { found: true, overlay: migrated.overlay, file: loadedOverlay.file };
         progress({
@@ -163,6 +164,7 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
       ...overlayStats,
       agent: loadedOverlay.overlay.agent ?? null,
     };
+    if (loadedOverlay.overlay.agent) graph.meta.agent = loadedOverlay.overlay.agent;
     progress({
       label: `合并 Agent 增量：${overlayStats.mergedNodes} 节点 / ${overlayStats.mergedEdges} 边`,
       status: overlayStats.skippedEdges > 0 ? 'error' : 'done',
