@@ -236,12 +236,18 @@ export function summarizeGraph(graph = {}) {
   for (const edge of graph.edges ?? []) edgesByConfidence[edge.confidence] = (edgesByConfidence[edge.confidence] ?? 0) + 1;
   const endpoints = nodesByKind.endpoint ?? 0;
   const rpcEntries = nodesByKind.entry ?? 0;
+  const agentNodes = (graph.nodes ?? []).filter((node) => node.meta?.origin === 'agent').length;
+  const agentEdges = (graph.edges ?? []).filter((edge) => edge.meta?.origin === 'agent').length;
   return {
     nodes: graph.nodes?.length ?? 0,
     edges: graph.edges?.length ?? 0,
     endpoints,
     rpcEntries,
     entries: endpoints + rpcEntries,
+    agentNodes,
+    agentEdges,
+    staticNodes: (graph.nodes?.length ?? 0) - agentNodes,
+    staticEdges: (graph.edges?.length ?? 0) - agentEdges,
     nodesByKind,
     edgesByKind,
     edgesByConfidence,

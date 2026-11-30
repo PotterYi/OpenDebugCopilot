@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.41 |
+| 文档版本 | v1.42 |
 | 更新日期 | 2026-11-18 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.42 | 2026-11-30 | Agent 增量 overlay：建图 Agent 补充的节点/边独立存 `<key>.agent.json`，静态重建/升级时合并；旧缓存自动迁移；摘要展示静态边/Agent 边计数；新增迁移测试，全量 467 个测试通过 |
 | v1.41 | 2026-11-30 | 泛型父类字段解析：沿 extends 链查字段并用子类泛型实参替换父类类型参数；`BaseManagerImpl<M,T>.mapper` 在子类中解析为具体 Mapper，恢复 Manager→Mapper/表链路；新增测试，全量 466 个测试通过 |
 | v1.40 | 2026-11-30 | 图谱输出优化：MyBatis-Plus BaseMapper/@TableName 合成方法并连表；工具结果改紧凑 JSON；节点短句柄去重；过滤 ResultModel 等噪声并按业务调用优先排序；find_entries 默认 3 条并返回 total/remaining；全量 465 个测试通过 |
 | v1.39 | 2026-11-26 | 图谱新鲜度：修复 `extends ... implements` 父类解析；构建时保存文件 mtime/size+目录 mtime 签名，嵌套源码修改/新增文件都会判 stale；诊断发现过期自动重建（失败沿用旧图）；新增自动重建测试，全量 461 个测试通过 |

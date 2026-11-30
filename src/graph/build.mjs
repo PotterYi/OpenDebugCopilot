@@ -6,6 +6,7 @@ import { assembleGraph, isUsableGraph } from './schema.mjs';
 import { indexJava } from './java-index.mjs';
 import { indexWeb } from './web-index.mjs';
 import { collectSourceSignatures } from './source-signature.mjs';
+import { loadOverlay, mergeOverlay, overlaySummary, diffAgentIncrements, appendOverlay, saveOverlay } from './overlay.mjs';
 import {
   describeGraph,
   gitHead,
@@ -133,6 +134,41 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
       },
     },
   );
+  let loadedOverlay = await loadOverlay(graphsDir, normalizedRoots);
+  // One-time migration for pre-overlay caches: the old graph file mixed Agent
+  // additions into the static graph. Preserve the extra nodes/edges before the
+  // static rebuild overwrites that file.
+  if (!loadedOverlay.found) {
+    const previous = await loadGraph(graphsDir, normalizedRoots);
+    if (previous.found && previous.graph?.meta?.agent) {
+      const additions = diffAgentIncrements(graph, previous.graph);
+      if (additions.nodes.length > 0 || additions.edges.length > 0) {
+        const migrated = appendOverlay(null, additions, {
+          allowedNodeIds: new Set(graph.nodes.map((node) => node.id)),
+        });
+        await saveOverlay(graphsDir, normalizedRoots, migrated.overlay);
+        loadedOverlay = { found: true, overlay: migrated.overlay, file: loadedOverlay.file };
+        progress({
+          label: `迁移旧图 Agent 增量：${migrated.addedNodes} 节点 / ${migrated.addedEdges} 边`,
+          status: 'done',
+        });
+      }
+    }
+  }
+  let overlayStats = { mergedNodes: 0, mergedEdges: 0, skippedEdges: 0, skippedNodes: 0 };
+  if (loadedOverlay.found) {
+    overlayStats = mergeOverlay(graph, loadedOverlay.overlay);
+    graph.meta.overlay = {
+      ...overlaySummary(loadedOverlay.overlay),
+      ...overlayStats,
+      agent: loadedOverlay.overlay.agent ?? null,
+    };
+    progress({
+      label: `合并 Agent 增量：${overlayStats.mergedNodes} 节点 / ${overlayStats.mergedEdges} 边`,
+      status: overlayStats.skippedEdges > 0 ? 'error' : 'done',
+      detail: overlayStats.skippedEdges > 0 ? `${overlayStats.skippedEdges} 条边因端点缺失被跳过` : null,
+    });
+  }
   if (!isUsableGraph(graph)) {
     progress({
       label: '未索引到可用图谱',
@@ -160,9 +196,12 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
     status: 'built',
     graph,
     path: file,
+    overlay: loadedOverlay.overlay,
+    overlayStats,
     stale: false,
     staleReasons: [],
-    note: `已生成代码图谱：${graph.summary.nodes} 个节点、${graph.summary.edges} 条边`,
+    note: `已生成代码图谱：${graph.summary.nodes} 个节点、${graph.summary.edges} 条边`
+      + (loadedOverlay.found ? `（含 Agent 增量 ${overlayStats.mergedNodes} 节点 / ${overlayStats.mergedEdges} 边）` : ''),
   };
 }
 

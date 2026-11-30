@@ -2438,6 +2438,9 @@ function renderDiagnosisGraph(container, result) {
       ? `${info.summary.nodes ?? 0} 节点 / ${info.summary.edges ?? 0} 边`
       : '—'],
     ...(info.summary
+      ? [['边来源', `静态 ${info.summary.staticEdges ?? info.summary.edges ?? 0} / Agent ${info.summary.agentEdges ?? 0}`]]
+      : []),
+    ...(info.summary
       ? [['入口', `HTTP ${info.summary.endpoints ?? 0} / RPC ${info.summary.rpcEntries ?? 0}`]]
       : []),
   ];
@@ -3200,6 +3203,7 @@ function renderGraphSummary() {
     graphSummaryEl.textContent = [
       `节点 ${summary.nodes ?? 0}`,
       `边 ${summary.edges ?? 0}`,
+      `静态边 ${summary.staticEdges ?? summary.edges ?? 0} / Agent 边 ${summary.agentEdges ?? 0}`,
       `HTTP 接口 ${summary.endpoints ?? summary.nodesByKind?.endpoint ?? 0}`,
       `RPC 入口 ${summary.rpcEntries ?? summary.nodesByKind?.entry ?? 0}`,
       `SQL ${summary.nodesByKind?.sql ?? 0}`,

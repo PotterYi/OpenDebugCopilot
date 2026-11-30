@@ -158,6 +158,7 @@ export function describeGraph(bundle, { includePath = true } = {}) {
           stats: bundle.graph.meta.stats ?? null,
           warnings: Array.isArray(bundle.graph.meta.warnings) ? bundle.graph.meta.warnings.slice(0, 5) : [],
           agent: bundle.graph.meta.agent ?? null,
+          overlay: bundle.graph.meta.overlay ?? null,
         }
       : null,
     stale: Boolean(bundle.stale),

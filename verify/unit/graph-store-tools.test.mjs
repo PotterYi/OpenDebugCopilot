@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { ensureGraphForDiagnosis, loadWorkspaceGraph } from '../../src/graph/build.mjs';
+import { buildStaticGraph, ensureGraphForDiagnosis, loadWorkspaceGraph } from '../../src/graph/build.mjs';
 import { describeGraph, graphKey, graphStaleInfo, loadGraph, saveGraph } from '../../src/graph/store.mjs';
 import { assembleGraph } from '../../src/graph/schema.mjs';
 import { createTools, toolSpecs } from '../../src/tools/index.mjs';
 import { findEndpoints } from '../../src/graph/query.mjs';
+import { loadOverlay, overlayFilePath } from '../../src/graph/overlay.mjs';
 import { tempDir } from './tmp.mjs';
 
 const TMP = tempDir('graph-store-tools-test');
@@ -236,6 +237,20 @@ test('agent build keeps the static graph and applies only evidence-backed patche
   assert.equal(loaded.found, true);
   assert.ok(loaded.graph.nodes.some((node) => node.id === 'java:com.demo.Extra'));
   assert.equal(loaded.graph.meta.agent.conclusion, '补充了 1 个类节点');
+
+  const overlayFile = overlayFilePath(graphsDir, roots);
+  const overlay = await loadOverlay(graphsDir, roots);
+  assert.equal(overlay.found, true, overlayFile);
+  assert.ok(overlay.overlay.nodes.some((node) => node.id === 'java:com.demo.Extra'));
+  assert.ok(overlay.overlay.edges.some((edge) => edge.from === 'java:com.demo.Extra'));
+
+  const rebuilt = await buildStaticGraph({ graphsDir, roots });
+  assert.equal(rebuilt.available, true);
+  assert.ok(rebuilt.graph.nodes.some((node) => node.id === 'java:com.demo.Extra'));
+  assert.ok(rebuilt.graph.edges.some((edge) => edge.from === 'java:com.demo.Extra'));
+  assert.ok(rebuilt.graph.summary.agentNodes >= 1);
+  assert.ok(rebuilt.graph.summary.agentEdges >= 1);
+  assert.ok(rebuilt.graph.meta.overlay?.edges >= 1);
 });
 
 test('an empty source tree is reported as unavailable, not available', async (t) => {
@@ -315,4 +330,41 @@ public class NewController {
   assert.equal(staleNewFile.stale, true);
   const rebuiltAgain = await ensureGraphForDiagnosis({ graphsDir, roots });
   assert.equal(findEndpoints(rebuiltAgain.graph, { method: 'GET', path: '/new' }).count, 1);
+});
+
+test('migrates agent edges from a pre-overlay cache before static rebuild', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-migrate');
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const built = await ensureGraphForDiagnosis({ graphsDir, roots });
+  const legacyNode = {
+    id: 'java:com.demo.LegacyAgentNode',
+    kind: 'class',
+    name: 'com.demo.LegacyAgentNode',
+    file: 'src/main/java/com/demo/LegacyAgentNode.java',
+    line: 1,
+    meta: { origin: 'agent' },
+  };
+  built.graph.nodes.push(legacyNode);
+  built.graph.edges.push({
+    from: legacyNode.id,
+    to: 'java:com.demo.UserController',
+    kind: 'calls',
+    confidence: 'high',
+    reason: 'agent-evidence',
+    file: legacyNode.file,
+    line: 1,
+    meta: { origin: 'agent' },
+  });
+  built.graph.meta.agent = { at: new Date().toISOString(), addedNodes: 1, addedEdges: 1 };
+  await saveGraph(graphsDir, built.graph);
+  await rm(overlayFilePath(graphsDir, roots), { force: true });
+
+  const rebuilt = await buildStaticGraph({ graphsDir, roots });
+  assert.ok(rebuilt.graph.nodes.some((node) => node.id === legacyNode.id));
+  assert.ok(rebuilt.graph.edges.some((edge) => edge.from === legacyNode.id));
+  const overlay = await loadOverlay(graphsDir, roots);
+  assert.equal(overlay.found, true);
+  assert.ok(overlay.overlay.nodes.some((node) => node.id === legacyNode.id));
 });

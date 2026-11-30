@@ -5,6 +5,7 @@ import { createTools } from '../tools/index.mjs';
 import { normalizeEdge, normalizeNode, summarizeGraph } from './schema.mjs';
 import { buildStaticGraph } from './build.mjs';
 import { describeGraph, saveGraph } from './store.mjs';
+import { appendOverlay, diffAgentIncrements, saveOverlay, overlaySummary } from './overlay.mjs';
 
 const MAX_ADDED_NODES = 200;
 const MAX_ADDED_EDGES = 500;
@@ -87,7 +88,7 @@ function applyUpsert(graph, args = {}) {
   const rejected = [];
   for (const input of nodes) {
     try {
-      const node = normalizeNode(input);
+      const node = normalizeNode({ ...input, meta: { ...(input.meta ?? {}), origin: 'agent' } });
       if (existing.has(node.id)) continue;
       if (!node.file && !['table', 'endpoint'].includes(node.kind)) {
         rejected.push({ id: node.id, reason: 'file-required' });
@@ -109,7 +110,7 @@ function applyUpsert(graph, args = {}) {
   const edgeKeys = new Set((graph.edges ?? []).map((edge) => `${edge.from}\0${edge.to}\0${edge.kind}\0${edge.reason}`));
   for (const input of edges) {
     try {
-      const edge = normalizeEdge({ ...input, reason: input.reason ?? 'agent-evidence' });
+      const edge = normalizeEdge({ ...input, reason: input.reason ?? 'agent-evidence', meta: { ...(input.meta ?? {}), origin: 'agent' } });
       if (!nodeById.has(edge.from) || !nodeById.has(edge.to)) {
         rejected.push({ edge: `${edge.from}->${edge.to}`, reason: 'missing-node' });
         continue;
@@ -237,6 +238,10 @@ export async function buildGraphWithAgent({
   await mkdir(workDir, { recursive: true });
   let result = null;
   let agentError = null;
+  const beforeAgent = {
+    nodes: [...(bundle.graph.nodes ?? [])],
+    edges: [...(bundle.graph.edges ?? [])],
+  };
   try {
     const toolBundle = createGraphAgentBundle({ graph: bundle.graph, roots, runDir: workDir });
     progress('agent', 'Agent 正在复核并补充高置信度关系', 'start');
@@ -251,19 +256,31 @@ export async function buildGraphWithAgent({
       tools: toolBundle,
       onToolUse,
     });
-    const addedNodes = toolBundle.upsert.addedNodes ?? 0;
-    const addedEdges = toolBundle.upsert.addedEdges ?? 0;
+    const additions = diffAgentIncrements(beforeAgent, bundle.graph);
+    const appended = appendOverlay(bundle.overlay, additions, {
+      allowedNodeIds: new Set((beforeAgent.nodes ?? []).map((node) => node.id)),
+    });
+    appended.overlay.agent = {
+      at: new Date().toISOString(),
+      model: agent.model ?? null,
+      conclusion: result?.conclusion ?? null,
+      usage: result?.usage ?? null,
+      addedNodes: appended.addedNodes,
+      addedEdges: appended.addedEdges,
+    };
+    await saveOverlay(graphsDir, roots, appended.overlay);
+    bundle.overlay = appended.overlay;
+    const addedNodes = appended.addedNodes;
+    const addedEdges = appended.addedEdges;
     bundle.graph.generatedAt = new Date().toISOString();
     bundle.graph.meta = {
       ...(bundle.graph.meta ?? {}),
-      agent: {
-        at: new Date().toISOString(),
-        model: agent.model ?? null,
-        conclusion: result?.conclusion ?? null,
-        usage: result?.usage ?? null,
-        addedNodes,
-        addedEdges,
+      overlay: {
+        ...overlaySummary(bundle.overlay),
+        ...(bundle.overlayStats ?? {}),
+        agent: bundle.overlay.agent,
       },
+      agent: bundle.overlay.agent,
     };
     bundle.graph.summary = summarizeGraph(bundle.graph);
     bundle.path = await saveGraph(graphsDir, bundle.graph);
