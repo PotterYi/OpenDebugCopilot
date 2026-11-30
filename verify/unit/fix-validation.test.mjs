@@ -148,16 +148,11 @@ test('does not emit a required mvn command when mvn is unavailable', async (t) =
   t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
   await writeFile(path.join(backend, 'pom.xml'), '<project/>', 'utf8');
   const { detectValidationPlan } = await import('../../src/core/fix-validation.mjs');
-  const oldPath = process.env.PATH;
-  process.env.PATH = '';
-  try {
-    const plan = await detectValidationPlan({
-      roots: { sourceRoot: backend },
-      projectRoot: TMP,
-    });
-    assert.equal(plan.commands.some((entry) => /mvn/.test(entry.command)), false);
-    assert.ok(plan.hints.some((hint) => hint.phase === 'build' && /缺少 mvn/.test(hint.reason)));
-  } finally {
-    process.env.PATH = oldPath;
-  }
+  const plan = await detectValidationPlan({
+    roots: { sourceRoot: backend },
+    projectRoot: TMP,
+    toolEnv: { PATH: '', SystemRoot: process.env.SystemRoot ?? '' },
+  });
+  assert.equal(plan.commands.some((entry) => /mvn/.test(entry.command)), false);
+  assert.ok(plan.hints.some((hint) => hint.phase === 'build' && /缺少 mvn/.test(hint.reason)));
 });

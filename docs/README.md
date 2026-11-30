@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.44 |
+| 文档版本 | v1.45 |
 | 更新日期 | 2026-11-18 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.45 | 2026-11-30 | Windows 构建环境重建：读取用户/机器级 Environment Path 并展开 %VAR%、补齐 JAVA_HOME；查找顺序 mvnw → 展开 PATH → MAVEN_HOME/M2_HOME，避免 REG_SZ PATH 误报 mvn 缺失；新增 tool-env 测试，全量 474 个测试通过 |
 | v1.44 | 2026-11-30 | 验证环境分类：缺失命令（9009/127/command not found）标记 build=unavailable，gates 仅 warn，报告显示缺少 mvn；优先 mvnw/gradlew，裸 mvn/gradle 增加可用性探测；全量 471 个测试通过 |
 | v1.43 | 2026-11-30 | 修复旧图迁移空档：迁移直接读取原缓存 JSON，不再受新版 schema 校验影响；schema 升级重建时旧 Agent 增量可正常迁移到 overlay |
 | v1.42 | 2026-11-30 | Agent 增量 overlay：建图 Agent 补充的节点/边独立存 `<key>.agent.json`，静态重建/升级时合并；旧缓存自动迁移；摘要展示静态边/Agent 边计数；新增迁移测试，全量 467 个测试通过 |

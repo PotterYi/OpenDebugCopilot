@@ -1,8 +1,9 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { killProcessTree, waitForExit } from './dev-server.mjs';
 import { createVerifyOutputScanner } from '../../core/verify-output.mjs';
+import { buildToolEnv, findExecutableOnPath } from '../../core/tool-env.mjs';
 
 const COMMAND_NOT_FOUND_RE = /(?:is not recognized as an internal or external command|不是内部或外部命令|command not found|not found: command)/i;
 
@@ -22,7 +23,7 @@ function firstShellToken(command) {
   return text.split(/\s+/)[0] || '';
 }
 
-function missingExecutable(command, cwd) {
+function missingExecutable(command, cwd, env = process.env) {
   const text = String(command ?? '').trim();
   if (!text || /[;&|<>$`()]/.test(text)) return null;
   const token = firstShellToken(text);
@@ -36,10 +37,7 @@ function missingExecutable(command, cwd) {
       return path.basename(token);
     }
   }
-  const probe = process.platform === 'win32' ? 'where' : 'which';
-  const result = spawnSync(probe, [token], { windowsHide: true, timeout: 4000, stdio: 'ignore' });
-  if (result.error) return null;
-  return result.status === 0 ? null : token;
+  return findExecutableOnPath(token, env) ? null : token;
 }
 
 function detectEnvironmentUnavailable({ command, exitCode, output }) {
@@ -77,7 +75,8 @@ export async function runVerifyCommand({
 }) {
   const startedAt = Date.now();
   const scanner = createVerifyOutputScanner({ phase, command });
-  const missing = missingExecutable(command, cwd);
+  const env = await buildToolEnv();
+  const missing = missingExecutable(command, cwd, env);
   if (missing) {
     return {
       ok: false,
@@ -102,7 +101,7 @@ export async function runVerifyCommand({
   try {
     child = spawn(command, {
       cwd,
-      env: { ...process.env, FORCE_COLOR: '0', BROWSER: 'none' },
+      env: { ...env, FORCE_COLOR: '0', BROWSER: 'none' },
       shell: true,
       windowsHide: true,
       detached: process.platform !== 'win32',

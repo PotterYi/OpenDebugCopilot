@@ -1,5 +1,5 @@
 import { access, readdir, readFile, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { buildToolEnv, findExecutableOnPath } from './tool-env.mjs';
 import path from 'node:path';
 import { resolveFrontendProjectRoot } from './frontend-service.mjs';
 import { runVerifyCommand } from '../app/electron/verify-command.mjs';
@@ -16,18 +16,45 @@ async function exists(target) {
   }
 }
 
-function commandAvailable(command, args = ['--version']) {
-  try {
-    const result = spawnSync(command, args, {
-      shell: true,
-      windowsHide: true,
-      timeout: 5000,
-      stdio: 'ignore',
-    });
-    return result.status === 0;
-  } catch {
-    return false;
+function commandAvailable(command, env = process.env) {
+  return Boolean(findExecutableOnPath(command, env));
+}
+
+function quoteExecutable(file) {
+  return /\s/.test(file) ? `"${file}"` : file;
+}
+
+async function mavenPrefixFor(projectDir, env) {
+  const wrapper = process.platform === 'win32'
+    ? path.join(projectDir, 'mvnw.cmd')
+    : path.join(projectDir, 'mvnw');
+  if (await exists(wrapper)) return process.platform === 'win32' ? 'mvnw.cmd' : './mvnw';
+  if (commandAvailable('mvn', env)) return 'mvn';
+  for (const name of ['MAVEN_HOME', 'M2_HOME']) {
+    const home = env[name];
+    if (!home) continue;
+    for (const executable of ['mvn.cmd', 'mvn']) {
+      const file = path.join(home, 'bin', executable);
+      if (await exists(file)) return quoteExecutable(file);
+    }
   }
+  return null;
+}
+
+async function gradlePrefixFor(projectDir, env) {
+  const wrapper = process.platform === 'win32'
+    ? path.join(projectDir, 'gradlew.bat')
+    : path.join(projectDir, 'gradlew');
+  if (await exists(wrapper)) return process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
+  if (commandAvailable('gradle', env)) return 'gradle';
+  const home = env.GRADLE_HOME;
+  if (home) {
+    for (const executable of ['gradle.bat', 'gradle']) {
+      const file = path.join(home, 'bin', executable);
+      if (await exists(file)) return quoteExecutable(file);
+    }
+  }
+  return null;
 }
 
 async function findUp(start, names) {
@@ -143,26 +170,20 @@ async function packageTestHint(projectRoot) {
   }
 }
 
-async function backendPlan(startRoots) {
+async function backendPlan(startRoots, { toolEnv = null } = {}) {
   const commands = [];
   const hints = [];
+  const env = toolEnv ?? await buildToolEnv();
   for (const start of startRoots.filter(Boolean)) {
     const maven = await findUp(start, ['pom.xml']);
     if (maven) {
-      const wrapper = process.platform === 'win32'
-        ? path.join(maven.dir, 'mvnw.cmd')
-        : path.join(maven.dir, 'mvnw');
-      let prefix = null;
-      if (await exists(wrapper)) {
-        prefix = process.platform === 'win32' ? 'mvnw.cmd' : './mvnw';
-      } else if (commandAvailable('mvn', ['-v'])) {
-        prefix = 'mvn';
-      } else {
+      const prefix = await mavenPrefixFor(maven.dir, env);
+      if (!prefix) {
         hints.push({
           phase: 'build',
           command: 'mvn -q -DskipTests compile',
           cwd: maven.dir,
-          reason: '验证环境缺少 mvn（未找到 mvnw 包装器）',
+          reason: '验证环境缺少 mvn（未找到 mvnw 包装器、PATH 中的 mvn 或 MAVEN_HOME/M2_HOME）',
         });
         continue;
       }
@@ -174,20 +195,13 @@ async function backendPlan(startRoots) {
     }
     const gradle = await findUp(start, ['gradlew', 'gradlew.bat', 'build.gradle', 'build.gradle.kts']);
     if (gradle) {
-      const wrapper = process.platform === 'win32'
-        ? path.join(gradle.dir, 'gradlew.bat')
-        : path.join(gradle.dir, 'gradlew');
-      let prefix = null;
-      if (await exists(wrapper)) {
-        prefix = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
-      } else if (commandAvailable('gradle')) {
-        prefix = 'gradle';
-      } else {
+      const prefix = await gradlePrefixFor(gradle.dir, env);
+      if (!prefix) {
         hints.push({
           phase: 'build',
           command: 'gradle compileJava -x test',
           cwd: gradle.dir,
-          reason: '验证环境缺少 gradle（未找到 gradlew 包装器）',
+          reason: '验证环境缺少 gradle（未找到 gradlew 包装器或 GRADLE_HOME）',
         });
         continue;
       }
@@ -319,6 +333,7 @@ async function resolveValidationPlan({
   verifyRunTests = undefined,
   workspace = {},
   projectRoot = process.cwd(),
+  toolEnv = null,
 } = {}) {
   const editFixes = fixes.filter((fix) => ['edit', 'create', 'delete'].includes(fix?.kind) && fix?.preview?.status === 'ready');
   if (editFixes.length === 0) return { commands: [], hints: [], testsAvailable: false };
@@ -358,7 +373,7 @@ async function resolveValidationPlan({
   }
 
   const frontend = await frontendPlan(frontendRoots.filter(Boolean));
-  const backend = await backendPlan(backendRoots.filter(Boolean));
+  const backend = await backendPlan(backendRoots.filter(Boolean), { toolEnv });
   const commands = [
     ...backend.commands,
     ...frontend.commands,
@@ -406,6 +421,7 @@ export async function detectValidationPlan({
   verifyRunTests = undefined,
   workspace = {},
   projectRoot = process.cwd(),
+  toolEnv = null,
 } = {}) {
   const fixes = [];
   if (roots.sourceRoot) {
@@ -426,6 +442,7 @@ export async function detectValidationPlan({
     verifyRunTests,
     workspace,
     projectRoot,
+    toolEnv,
   });
 }
 
@@ -455,6 +472,7 @@ export async function runWorkspaceCheck({
   runDir = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   restrictToProjectRoot = false,
+  toolEnv = null,
 } = {}) {
   let plan;
   try {
@@ -465,6 +483,7 @@ export async function runWorkspaceCheck({
       verifyRunTests,
       workspace,
       projectRoot,
+      toolEnv,
     });
   } catch (error) {
     return {
