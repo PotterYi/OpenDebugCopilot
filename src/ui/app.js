@@ -1477,7 +1477,7 @@ function renderActions(actions, view, { readOnly = false } = {}) {
     }
     if (!readOnly && api.isDesktop && runId) {
       const actionsRow = el('div', 'modal-actions');
-      const setStatus = async (status, label) => {
+      const updateActionStatus = async (status, label) => {
         try {
           const updated = await api.setActionStatus(runId, action.id, status);
           if (view.response) { view.response.result = updated.result; view.response.report = updated.report; }
@@ -1490,7 +1490,7 @@ function renderActions(actions, view, { readOnly = false } = {}) {
       const button = (label, status, className = 'secondary') => {
         const node = el('button', className, label);
         node.type = 'button';
-        node.addEventListener('click', () => setStatus(status, label));
+        node.addEventListener('click', () => updateActionStatus(status, label));
         actionsRow.append(node);
       };
       if (action.verification?.kind === 'command' && action.verification.command) {

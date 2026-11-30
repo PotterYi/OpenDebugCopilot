@@ -664,6 +664,18 @@ test('renders full fixes and chat in the history tab with actions only on the la
       evidenceRefs: [{ type: 'request', ref: 'request' }],
       toolCalls: [],
       needsMoreInfo: [],
+      actions: [{
+        id: 'action-1',
+        type: 'config',
+        summary: '重启前端服务',
+        requires: [],
+        steps: ['停止旧服务', '重新启动'],
+        commands: [],
+        risk: 'low',
+        reversible: true,
+        verification: null,
+        execution: { status: 'pending' },
+      }],
       fixes: [{
         summary: '历史修复建议',
         kind: 'edit',
@@ -705,7 +717,25 @@ test('renders full fixes and chat in the history tab with actions only on the la
       followupProgressPresent: Boolean(document.querySelector('#report .followup-progress')),
       reportClass: document.getElementById('report').className,
       symptomCheckCount: document.querySelectorAll('#report .symptom-check').length,
+      actionCardCount: document.querySelectorAll('#report .action-card').length,
+      actionButtonTexts: [...document.querySelectorAll('#report .action-card button')].map((button) => button.textContent.trim()),
     };
+
+    const actionButton = [...document.querySelectorAll('#report .action-card button')]
+      .find((button) => button.textContent.trim() === '我已执行');
+    if (actionButton) {
+      actionButton.click();
+      const actionDeadline = Date.now() + 5000;
+      while (Date.now() < actionDeadline) {
+        const stillThere = [...document.querySelectorAll('#report .action-card button')]
+          .some((button) => button.textContent.trim() === '我已执行');
+        if (!stillThere) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      result.actionStatusUpdated = ![...document.querySelectorAll('#report .action-card button')]
+        .some((button) => button.textContent.trim() === '我已执行');
+      result.actionStatusText = document.getElementById('status')?.textContent ?? '';
+    }
 
     const chatInput = document.querySelector('#report .chat-input');
     const chatButton = document.querySelector('#report .chat-input-row button');
@@ -787,6 +817,8 @@ test('renders full fixes and chat in the history tab with actions only on the la
   assert.equal(smoke.uiEvalResult.oldActionButtons, 0);
   assert.ok(smoke.uiEvalResult.latestActionButtons > 0);
   assert.equal(smoke.uiEvalResult.symptomCheckCount, 1);
+  assert.equal(smoke.uiEvalResult.actionStatusUpdated, true, JSON.stringify({ cards: smoke.uiEvalResult.actionCardCount, buttons: smoke.uiEvalResult.actionButtonTexts }));
+  assert.match(smoke.uiEvalResult.actionStatusText, /动作已标记为/);
   assert.equal(smoke.uiEvalResult.symptomListTagUpdated, true);
   assert.ok(smoke.uiEvalResult.symptomListTagCount >= 2);
   assert.equal(smoke.uiEvalResult.followupProgressPresent, true);
