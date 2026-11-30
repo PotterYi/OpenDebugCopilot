@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { summarizeGraph, validateGraph } from './schema.mjs';
+import { checkSourceSignatures } from './source-signature.mjs';
 
 const execFileAsync = promisify(execFile);
 const KEY_LENGTH = 16;
@@ -88,7 +89,8 @@ export async function loadGraph(graphsDir, roots) {
 
 export async function graphStaleInfo(graph, roots = {}) {
   const reasons = [];
-  if (!graph?.roots) return { stale: false, reasons };
+  const changedFiles = [];
+  if (!graph?.roots) return { stale: false, reasons, changedFiles };
   const current = normalizeGraphRoots(roots);
   if (normalizedRoot(graph.roots.backendRoot) !== normalizedRoot(current.backendRoot)) {
     reasons.push('backend-root-changed');
@@ -100,6 +102,15 @@ export async function graphStaleInfo(graph, roots = {}) {
   if (builtHead && current.backendRoot) {
     const head = await gitHead(current.backendRoot);
     if (head && head !== builtHead) reasons.push('git-head-changed');
+  }
+  const sources = graph.meta?.sources ?? {};
+  for (const [key, root] of [['backend', current.backendRoot], ['frontend', current.frontendRoot]]) {
+    if (!root || !sources[key]) continue;
+    const check = await checkSourceSignatures(sources[key]);
+    if (check.changed) {
+      reasons.push(`${key}-source-changed`);
+      changedFiles.push(...check.files.map((file) => `${key}:${file}`));
+    }
   }
   const generatedAt = Date.parse(graph.generatedAt ?? '');
   if (Number.isFinite(generatedAt)) {
@@ -113,7 +124,7 @@ export async function graphStaleInfo(graph, roots = {}) {
       }
     }
   }
-  return { stale: reasons.length > 0, reasons };
+  return { stale: reasons.length > 0, reasons, changedFiles: [...new Set(changedFiles)].slice(0, 20) };
 }
 
 /**

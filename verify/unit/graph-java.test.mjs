@@ -150,8 +150,10 @@ class BaseService {
     public void save(String value) { }
 }
 
+interface Marker { }
+
 @Service
-class UserService extends BaseService {
+class UserService extends BaseService implements Marker {
     public Object list() { return null; }
     public Object list(String name) { return name; }
     public Object foo(String value) { return value; }
@@ -194,17 +196,19 @@ class UserController {
 
   const methodRun = result.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserService#run'));
   assert.ok(methodRun);
+  assert.ok(result.nodes.some((node) => node.kind === 'class' && node.name === 'com.demo.BaseService'));
   const fromRun = calls.filter((edge) => edge.from === methodRun.id);
   assert.ok(fromRun.some((edge) => edge.to.includes('BaseService#save') && edge.reason === 'super-call'));
   const fromB = calls.filter((edge) => edge.from === methodB.id);
   assert.ok(fromB.some((edge) => edge.to === 'java:com.demo.UserService' && edge.reason === 'overload-ambiguous'));
   assert.ok(fromB.some((edge) => edge.to.includes('#list@') && edge.reason === 'typed-call'));
 
-  const stack = 'java.lang.IllegalStateException: boom\n\tat com.demo.UserController.a(Demo.java:25)';
+  const stack = `java.lang.IllegalStateException: boom
+	at com.demo.UserController.a(Demo.java:${methodA.meta?.startLine ?? methodA.line})`;
   const traced = traceSymbol(graph, { stack });
   assert.equal(traced.found, true);
   assert.equal(traced.matched, 1);
-  assert.equal(traced.frames[0].matchReason, 'stack-line');
+  assert.equal(traced.frames[0].matchReason, 'stack-line', JSON.stringify({ meta: methodA.meta, frame: traced.frames[0] }));
   assert.match(traced.frames[0].node.name, /UserController#a/);
   assert.ok(traced.frames[0].forward.some((item) => item.node.kind === 'method' && item.node.name.includes('UserService#list')));
   assert.ok(traced.frames[0].endpoints.some((item) => item.name === 'GET /u/a'));

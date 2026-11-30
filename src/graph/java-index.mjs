@@ -519,8 +519,8 @@ function parseJavaFile(text, relativeFile) {
     if (close === -1) continue;
     const annotations = parseAnnotationList(match[1], 0, match[1].length);
     const header = match[4] ?? '';
-    const implementsMatch = /\bimplements\s+([^{]+)/i.exec(header);
-    const extendsMatch = /\bextends\s+([^{]+)/i.exec(header);
+    const implementsMatch = /\bimplements\s+([^{]+?)(?=\bpermits\b|$)/i.exec(header);
+    const extendsMatch = /\bextends\s+([^{]+?)(?=\bimplements\b|\bpermits\b|$)/i.exec(header);
     const extendsTypes = extendsMatch ? typeList(extendsMatch[1]) : [];
     const implementsTypes = [
       ...(implementsMatch ? typeList(implementsMatch[1]) : []),

@@ -6,6 +6,7 @@ import { ensureGraphForDiagnosis, loadWorkspaceGraph } from '../../src/graph/bui
 import { describeGraph, graphKey, graphStaleInfo, loadGraph, saveGraph } from '../../src/graph/store.mjs';
 import { assembleGraph } from '../../src/graph/schema.mjs';
 import { createTools, toolSpecs } from '../../src/tools/index.mjs';
+import { findEndpoints } from '../../src/graph/query.mjs';
 import { tempDir } from './tmp.mjs';
 
 const TMP = tempDir('graph-store-tools-test');
@@ -271,4 +272,47 @@ test('stopping the agent keeps the static graph and reports cancellation', async
   const loaded = await loadGraph(graphsDir, roots);
   assert.equal(loaded.found, true);
   assert.ok(loaded.graph.summary.nodes > 0);
+});
+
+
+test('detects nested source edits and auto-rebuilds a stale graph', async (t) => {
+  const { backend, frontend } = await fixture();
+  const graphsDir = path.join(TMP, 'graphs-rebuild');
+  const roots = { backendRoot: backend, frontendRoot: frontend };
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const built = await ensureGraphForDiagnosis({ graphsDir, roots });
+  assert.equal(built.status, 'built');
+
+  const controller = 'src/main/java/com/demo/UserController.java';
+  const file = path.join(backend, controller);
+  const before = await readFile(file, 'utf8');
+  await writeFile(file, before.replace(
+    '    @GetMapping("/list") public Object list() { return userService.list("x"); }',
+    '    @GetMapping("/list") public Object list() { return userService.list("x"); }\n    @GetMapping("/extra") public Object extra() { return null; }',
+  ), 'utf8');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const stale = await graphStaleInfo(built.graph, roots);
+  assert.equal(stale.stale, true);
+  assert.ok(stale.reasons.includes('backend-source-changed'), JSON.stringify(stale));
+  assert.ok(stale.changedFiles.some((item) => item.includes('UserController.java')), JSON.stringify(stale.changedFiles));
+
+  const rebuilt = await ensureGraphForDiagnosis({ graphsDir, roots });
+  assert.equal(rebuilt.status, 'built');
+  assert.equal(findEndpoints(rebuilt.graph, { method: 'GET', path: '/system/user/extra' }).count, 1);
+  assert.match(rebuilt.note, /自动重建/);
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await write(backend, 'src/main/java/com/demo/NewController.java', `package com.demo;
+import org.springframework.web.bind.annotation.*;
+@RestController
+public class NewController {
+    @GetMapping("/new") public Object get() { return null; }
+}
+`);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const staleNewFile = await graphStaleInfo(rebuilt.graph, roots);
+  assert.equal(staleNewFile.stale, true);
+  const rebuiltAgain = await ensureGraphForDiagnosis({ graphsDir, roots });
+  assert.equal(findEndpoints(rebuiltAgain.graph, { method: 'GET', path: '/new' }).count, 1);
 });

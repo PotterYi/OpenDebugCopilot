@@ -5,6 +5,7 @@ import { resolveFrontendProjectRoot } from '../core/frontend-service.mjs';
 import { assembleGraph, isUsableGraph } from './schema.mjs';
 import { indexJava } from './java-index.mjs';
 import { indexWeb } from './web-index.mjs';
+import { collectSourceSignatures } from './source-signature.mjs';
 import {
   describeGraph,
   gitHead,
@@ -107,6 +108,13 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
   stopCheck();
 
   const head = normalizedRoots.backendRoot ? await gitHead(normalizedRoots.backendRoot) : null;
+  const sources = {};
+  if (normalizedRoots.backendRoot) {
+    sources.backend = await collectSourceSignatures({ root: normalizedRoots.backendRoot, kind: 'backend' });
+  }
+  if (normalizedRoots.frontendRoot) {
+    sources.frontend = await collectSourceSignatures({ root: normalizedRoots.frontendRoot, kind: 'frontend' });
+  }
   const graph = assembleGraph(
     [...backend.nodes, ...frontend.nodes],
     [...backend.edges, ...frontend.edges],
@@ -116,6 +124,7 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
         builder: 'static',
         buildMs: Date.now() - startedAt,
         gitHead: head,
+        sources,
         stats: {
           backend: backend.stats,
           frontend: frontend.stats,
@@ -172,19 +181,38 @@ export async function ensureGraphForDiagnosis({ graphsDir, roots, onProgress = n
   const key = graphKey(normalizedRoots);
   try {
     const loaded = await loadGraph(graphsDir, normalizedRoots);
+    let staleFallback = null;
+    let autoRebuild = false;
     if (loaded.found && isUsableGraph(loaded.graph)) {
       const stale = await graphStaleInfo(loaded.graph, normalizedRoots);
-      return {
+      if (!stale.stale) {
+        return {
+          available: true,
+          status: 'reused',
+          graph: loaded.graph,
+          path: loaded.path,
+          stale: false,
+          staleReasons: [],
+          note: '已复用代码图谱',
+        };
+      }
+      autoRebuild = true;
+      staleFallback = {
         available: true,
         status: 'reused',
         graph: loaded.graph,
         path: loaded.path,
-        stale: stale.stale,
+        stale: true,
         staleReasons: stale.reasons,
-        note: stale.stale
-          ? '已复用代码图谱；源码可能有更新，可在“图谱”菜单重新生成'
-          : '已复用代码图谱',
+        changedFiles: stale.changedFiles ?? [],
       };
+      onProgress?.({
+        label: '代码图谱已过期，正在自动重建',
+        status: 'start',
+        detail: stale.changedFiles?.length
+          ? stale.changedFiles.slice(0, 3).join(', ')
+          : stale.reasons.join(', '),
+      });
     }
     if (loaded.error || (loaded.found && !isUsableGraph(loaded.graph))) {
       // A corrupt or empty cache should not block diagnosis: rebuild once.
@@ -199,19 +227,26 @@ export async function ensureGraphForDiagnosis({ graphsDir, roots, onProgress = n
       .then((bundle) => (bundle.available
         ? {
             ...bundle,
-            note: `首次诊断已自动生成代码图谱：${bundle.graph.summary.nodes} 个节点、${bundle.graph.summary.edges} 条边；后续诊断将直接复用`,
+            note: autoRebuild
+              ? `源码已变化，已自动重建代码图谱：${bundle.graph.summary.nodes} 个节点、${bundle.graph.summary.edges} 条边`
+              : `首次诊断已自动生成代码图谱：${bundle.graph.summary.nodes} 个节点、${bundle.graph.summary.edges} 条边；后续诊断将直接复用`,
           }
         : {
             ...bundle,
             note: bundle.note ?? '未索引到可用图谱，本次诊断使用源码搜索',
           }))
-      .catch((error) => ({
-        available: false,
-        status: 'error',
-        graph: null,
-        error: error?.message ?? String(error),
-        note: `自动生成代码图谱失败，本次诊断退回源码搜索：${error?.message ?? error}`,
-      }))
+      .catch((error) => (staleFallback
+        ? {
+            ...staleFallback,
+            note: `代码图谱已过期，自动重建失败，沿用旧图：${error?.message ?? error}`,
+          }
+        : {
+            available: false,
+            status: 'error',
+            graph: null,
+            error: error?.message ?? String(error),
+            note: `自动生成代码图谱失败，本次诊断退回源码搜索：${error?.message ?? error}`,
+          }))
       .finally(() => inFlightBuilds.delete(key));
     inFlightBuilds.set(key, task);
     return await task;
