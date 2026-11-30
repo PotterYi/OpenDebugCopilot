@@ -20,6 +20,7 @@ import { boundaryGuidance, createDenialTracker } from './guidance.mjs';
 import { redactSecrets, redactValue } from '../core/redact.mjs';
 import { MAX_TOOL_RESULT_BYTES } from '../core/tool-limits.mjs';
 import { findEndpoints, findEntries, findSql, traceSymbol } from '../graph/query.mjs';
+import { compressGraphToolResult } from '../graph/tool-payload.mjs';
 
 const DEFAULT_MAX_RESULT_BYTES = MAX_TOOL_RESULT_BYTES;
 const DEFAULT_READ_LINES = 200;
@@ -381,7 +382,7 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
     ...(graph && graphEntries > 0
       ? [{
           name: 'find_entries',
-          description: 'Query generic external entries: HTTP endpoints and RPC/Dubbo service methods, normalized as "external request -> service method". Use protocol=dubbo/http, target="com.x.UserService#list" or URL path, or keyword. path only applies to HTTP/REST entries; RPC entries without a path are skipped and reported in warning/skippedNoPath. Returns handler file:line and the downstream service/mapper/SQL chain.',
+          description: 'Query generic external entries: HTTP endpoints and RPC/Dubbo service methods, normalized as "external request -> service method". Use protocol=dubbo/http, target="com.x.UserService#list" or URL path, or keyword. path only applies to HTTP/REST entries; RPC entries without a path are skipped and reported in warning/skippedNoPath. Defaults to 3 items and returns total/remaining so you can page with limit. Returns handler file:line and the downstream service/mapper/SQL chain.',
           input_schema: {
             type: 'object',
             properties: {
@@ -644,7 +645,7 @@ export function createTools({
 
   async function spill(name, rawValue, { force = false } = {}) {
     const value = redactValue(rawValue);
-    const text = JSON.stringify(value, null, 2);
+    const text = JSON.stringify(value);
     const bytes = Buffer.byteLength(text);
     if (!force && bytes <= resultLimitBytes) return value;
     await mkdir(spillDir, { recursive: true });
@@ -1175,7 +1176,7 @@ export function createTools({
               keyword: args.keyword,
               limit: args.limit,
             });
-            return spill('find_endpoints', result);
+            return spill('find_endpoints', compressGraphToolResult(result));
           }, args),
 
           find_entries: (args = {}) => safe('find_entries', async () => {
@@ -1187,7 +1188,7 @@ export function createTools({
               keyword: args.keyword,
               limit: args.limit,
             });
-            return spill('find_entries', result);
+            return spill('find_entries', compressGraphToolResult(result));
           }, args),
 
           trace_symbol: (args = {}) => safe('trace_symbol', async () => {
@@ -1206,7 +1207,7 @@ export function createTools({
               stack: args.stack,
               limit: args.limit,
             });
-            return spill('trace_symbol', result);
+            return spill('trace_symbol', compressGraphToolResult(result));
           }, args),
 
           find_sql: (args = {}) => safe('find_sql', async () => {
@@ -1216,7 +1217,7 @@ export function createTools({
               statement: args.statement,
               limit: args.limit,
             });
-            return spill('find_sql', result);
+            return spill('find_sql', compressGraphToolResult(result));
           }, args),
         }
       : {}),

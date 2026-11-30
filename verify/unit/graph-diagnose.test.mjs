@@ -103,7 +103,7 @@ test('first diagnosis auto-builds the graph and exposes graph tools', async (t) 
 
   const endpoints = await captured.tools.tools.find_endpoints({ method: 'GET', path: '/prod-api/system/user/list' });
   assert.equal(endpoints.count, 1);
-  const chain = endpoints.items[0].chain.map((item) => item.node.kind);
+  const chain = endpoints.items[0].chain.map((item) => endpoints.nodes[item.node.h].k);
   assert.ok(chain.includes('sql'));
   assert.ok(chain.includes('table'));
 

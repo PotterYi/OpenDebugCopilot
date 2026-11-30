@@ -26,6 +26,7 @@ export const EDGE_KINDS = Object.freeze([
   'writes',
   'http-calls',
   'imports',
+  'maps-to',
   'defines',
   'member-of',
   'implements',

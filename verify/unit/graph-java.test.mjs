@@ -249,3 +249,41 @@ test('cooperative cancellation stops indexing', async (t) => {
     (error) => error?.code === 'GRAPH_BUILD_CANCELLED',
   );
 });
+
+test('links BaseMapper inherited methods and @TableName to tables', async (t) => {
+  const backend = path.join(TMP, 'base-mapper');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/domain/SysUser.java', `package com.demo.domain;
+import com.baomidou.mybatisplus.annotation.TableName;
+@TableName("sys_user")
+public class SysUser { private Long id; }
+`);
+  await write(backend, 'src/main/java/com/demo/mapper/UserMapper.java', `package com.demo.mapper;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.demo.domain.SysUser;
+public interface UserMapper extends BaseMapper<SysUser> { }
+`);
+  await write(backend, 'src/main/java/com/demo/service/UserServiceImpl.java', `package com.demo.service;
+import com.demo.mapper.UserMapper;
+import org.springframework.stereotype.Service;
+@Service
+public class UserServiceImpl {
+    private final UserMapper userMapper;
+    public UserServiceImpl(UserMapper userMapper) { this.userMapper = userMapper; }
+    public Object page() { return userMapper.selectPage(null, null); }
+}
+`);
+  const result = await indexJava({ backendRoot: backend });
+  const graph = assembleGraph(result.nodes, result.edges, { roots: { backendRoot: backend } });
+  const selectPage = graph.nodes.find((node) => node.kind === 'method' && node.name.includes('UserMapper#selectPage'));
+  assert.ok(selectPage, JSON.stringify(graph.nodes.filter((node) => node.kind === 'method').map((node) => node.name)));
+  assert.equal(selectPage.meta.inheritedFrom, 'BaseMapper');
+  assert.equal(selectPage.meta.table, 'sys_user');
+  assert.ok(graph.edges.some((edge) => edge.from === selectPage.id && edge.to === 'table:sys_user' && edge.kind === 'reads'));
+  assert.ok(graph.nodes.some((node) => node.kind === 'table' && node.name === 'sys_user'));
+  const serviceMethod = graph.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserServiceImpl#page'));
+  assert.ok(graph.edges.some((edge) => edge.from === serviceMethod.id && edge.to === selectPage.id && edge.kind === 'calls'));
+  const traced = traceSymbol(graph, { className: 'UserServiceImpl', method: 'page' });
+  assert.ok(traced.items[0].forward.some((item) => item.node.kind === 'table' && item.node.name === 'sys_user'));
+});

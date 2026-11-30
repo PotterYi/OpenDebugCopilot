@@ -211,6 +211,44 @@ function parseTypeName(text) {
   return { raw: withoutGenerics, simple };
 }
 
+function rawTypeList(text) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  const value = String(text ?? '');
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value[i];
+    if (c === '<') depth += 1;
+    else if (c === '>') depth = Math.max(0, depth - 1);
+    else if (c === ',' && depth === 0) {
+      const part = value.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = value.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function genericArgumentFor(rawTypes, baseName) {
+  for (const raw of rawTypes) {
+    const match = /^([\w.$]+)\s*<(.+)>$/.exec(String(raw).trim());
+    if (!match) continue;
+    const simple = match[1].split('.').pop();
+    if (simple !== baseName) continue;
+    const args = rawTypeList(match[2]);
+    if (args.length > 0) return parseTypeName(args[0].replace(/^\?\s*(?:extends|super)\s+/, '')).simple;
+  }
+  return null;
+}
+
+function annotationString(annotations, name) {
+  const annotation = (annotations ?? []).find((item) => item.name.split('.').pop() === name);
+  if (!annotation) return null;
+  return annotationPaths(annotation.args)[0] ?? null;
+}
+
 function typeList(text) {
   return String(text ?? '')
     .replace(/<[^<>]*>/g, '')
@@ -454,6 +492,7 @@ function extractCallSites(cleanBody, structuralBody, { bodyStart, starts, fields
 }
 
 function methodArity(method) {
+  if (method.variadic) return { min: 0, max: Number.POSITIVE_INFINITY, varargs: true };
   const params = method.params ?? [];
   const varargs = params.some((param) => /\.\.\.$/.test(String(param.rawType ?? param.type ?? '')));
   const fixed = varargs ? params.length - 1 : params.length;
@@ -522,6 +561,7 @@ function parseJavaFile(text, relativeFile) {
     const implementsMatch = /\bimplements\s+([^{]+?)(?=\bpermits\b|$)/i.exec(header);
     const extendsMatch = /\bextends\s+([^{]+?)(?=\bimplements\b|\bpermits\b|$)/i.exec(header);
     const extendsTypes = extendsMatch ? typeList(extendsMatch[1]) : [];
+    const extendsRaw = extendsMatch ? extendsMatch[1].trim() : '';
     const implementsTypes = [
       ...(implementsMatch ? typeList(implementsMatch[1]) : []),
       ...(kind === 'interface' && extendsMatch ? typeList(extendsMatch[1]) : []),
@@ -533,6 +573,7 @@ function parseJavaFile(text, relativeFile) {
       annotationNames: annotations.map((item) => item.name.split('.').pop()),
       implementsTypes,
       extendsTypes,
+      extendsRaw,
       open,
       close,
       line: lineAt(starts, match.index),
@@ -862,6 +903,20 @@ export async function indexJava({
     }
     return false;
   };
+  const resolveClass = (type) => {
+    if (!type) return null;
+    const direct = classByFqcn.get(type);
+    if (direct) return direct;
+    const candidates = classBySimple.get(type) ?? [];
+    if (candidates.length === 1) return candidates[0];
+    return null;
+  };
+
+  for (const cls of allClasses) {
+    cls.extendsRawTypes = rawTypeList(cls.extendsRaw ?? '');
+    cls.baseMapperEntity = genericArgumentFor(cls.extendsRawTypes, 'BaseMapper');
+  }
+
   let changed = true;
   const referenced = new Set();
   while (changed) {
@@ -871,9 +926,62 @@ export async function indexJava({
       for (const field of cls.fields) if (field.type) referenced.add(field.type);
       for (const local of cls.locals) if (local.type) referenced.add(local.type);
       for (const type of [...(cls.extendsTypes ?? []), ...(cls.implementsTypes ?? [])]) referenced.add(type);
+      if (cls.baseMapperEntity) referenced.add(cls.baseMapperEntity);
     }
     for (const name of referenced) {
       if (addSelected(name)) changed = true;
+    }
+  }
+
+  const BASE_MAPPER_METHODS = {
+    selectById: 'reads',
+    selectBatchIds: 'reads',
+    selectByMap: 'reads',
+    selectOne: 'reads',
+    selectCount: 'reads',
+    selectList: 'reads',
+    selectMaps: 'reads',
+    selectObjs: 'reads',
+    selectPage: 'reads',
+    selectMapsPage: 'reads',
+    insert: 'writes',
+    updateById: 'writes',
+    update: 'writes',
+    deleteById: 'writes',
+    deleteByMap: 'writes',
+    delete: 'writes',
+    deleteBatchIds: 'writes',
+  };
+  for (const cls of allClasses) {
+    if (!cls.selected || !cls.baseMapperEntity) continue;
+    const entity = resolveClass(cls.baseMapperEntity);
+    if (!entity) continue;
+    cls.baseMapperEntityClass = entity;
+    entity.selected = true;
+    entity.entityOnly = true;
+    entity.tableName = annotationString(entity.annotations, 'TableName')
+      ?? annotationString(entity.annotations, 'Table');
+    for (const [name, tableOp] of Object.entries(BASE_MAPPER_METHODS)) {
+      if (cls.methods.some((method) => method.name === name)) continue;
+      cls.methods.push({
+        name,
+        line: cls.line,
+        annotations: [],
+        annotationNames: [],
+        params: [],
+        returnType: null,
+        modifiers: 'public',
+        open: -1,
+        close: -1,
+        bodyStart: 0,
+        body: '',
+        calls: [],
+        variadic: true,
+        synth: true,
+        inheritedFrom: 'BaseMapper',
+        table: entity.tableName ?? null,
+        tableOp,
+      });
     }
   }
 
@@ -884,15 +992,6 @@ export async function indexJava({
     for (const method of cls.methods) method.body = null;
     cls.methods = cls.methods.map((method) => ({ ...method, body: null, params: method.params ?? [] }));
   }
-
-  const resolveClass = (type) => {
-    if (!type) return null;
-    const direct = classByFqcn.get(type);
-    if (direct) return direct;
-    const candidates = classBySimple.get(type) ?? [];
-    if (candidates.length === 1) return candidates[0];
-    return null;
-  };
 
   const nodes = [];
   const edges = [];
@@ -956,8 +1055,25 @@ export async function indexJava({
       name: cls.fqcn,
       file: cls.file,
       line: cls.line,
-      meta: { stereotype: cls.stereotype, kind: cls.kind, simpleName: cls.simpleName },
+      meta: {
+        stereotype: cls.stereotype,
+        kind: cls.kind,
+        simpleName: cls.simpleName,
+        ...(cls.tableName ? { tableName: cls.tableName, entity: true } : {}),
+      },
     });
+    if (cls.tableName) {
+      addNode({ id: tableNodeId(cls.tableName), kind: 'table', name: cls.tableName, meta: { source: 'table-annotation' } });
+      addEdge({
+        from: classNodeId(cls.fqcn),
+        to: tableNodeId(cls.tableName),
+        kind: 'maps-to',
+        confidence: 'high',
+        reason: 'table-annotation',
+        file: cls.file,
+        line: cls.line,
+      });
+    }
     for (const field of cls.fields) {
       const target = resolveClass(field.type);
       if (!target || !target.selected) continue;
@@ -979,7 +1095,7 @@ export async function indexJava({
         meta: { field: field.name },
       });
     }
-    for (const method of cls.methods) {
+    if (!cls.entityOnly) for (const method of cls.methods) {
       // Constructors are useful for injection analysis but not as graph nodes.
       if (method.name === cls.simpleName) continue;
       const id = methodNodeId(cls.fqcn, method.name, method.line);
@@ -999,6 +1115,9 @@ export async function indexJava({
           returnType: method.returnType ?? null,
           startLine: method.line,
           endLine: method.close > 0 ? lineAt(cls.starts, method.close) : method.line,
+          ...(method.variadic ? { variadic: true } : {}),
+          ...(method.inheritedFrom ? { inheritedFrom: method.inheritedFrom } : {}),
+          ...(method.table ? { table: method.table } : {}),
           http: mappingOf(method.annotations).flatMap((item) => item.http),
         },
       });
@@ -1012,6 +1131,19 @@ export async function indexJava({
         file: cls.file,
         line: method.line,
       });
+      if (method.inheritedFrom && method.table) {
+        addNode({ id: tableNodeId(method.table), kind: 'table', name: method.table, meta: { source: 'base-mapper' } });
+        addEdge({
+          from: id,
+          to: tableNodeId(method.table),
+          kind: method.tableOp === 'writes' ? 'writes' : 'reads',
+          confidence: 'high',
+          reason: 'base-mapper',
+          file: cls.file,
+          line: method.line,
+          meta: { entity: cls.baseMapperEntityClass?.fqcn ?? null },
+        });
+      }
 
       // Controller endpoints.
       if (cls.stereotype === 'controller') {

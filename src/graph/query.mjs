@@ -1,6 +1,49 @@
 import { normalizeRoutePath, summarizeGraph } from './schema.mjs';
 
 const CACHE = new WeakMap();
+const NOISE_CLASS_NAMES = new Set([
+  'ResultModel', 'AjaxResult', 'CommonResult', 'BaseResult', 'Result', 'ResultUtil',
+  'ResultData', 'ResultInfo', 'ResultVo', 'ApiResult', 'RpcResult', 'PageResult',
+  'ResponseEntity', 'ResponseData', 'R', 'StringUtils', 'ObjectUtils', 'CollectionUtils',
+  'Assert', 'Logger', 'LoggerFactory', 'Log', 'Stream', 'Collectors',
+]);
+const NOISE_PACKAGE_RE = /(?:^|\.)(?:java|javax|jakarta|org\.springframework|org\.apache\.ibatis|com\.baomidou|lombok|org\.slf4j|com\.fasterxml|com\.alibaba\.fastjson)(?:\.|$)/i;
+
+function nodeClassName(node) {
+  if (!node) return '';
+  if (node.id.startsWith('java:')) return node.id.slice(5).split('#')[0];
+  if (node.id.startsWith('class:')) return node.id.slice(6);
+  return String(node.name ?? node.id).split('#')[0];
+}
+
+function isNoiseNode(node) {
+  if (!node || !['class', 'method', 'function'].includes(node.kind)) return false;
+  const className = nodeClassName(node);
+  if (NOISE_PACKAGE_RE.test(className)) return true;
+  const simple = className.split('.').pop();
+  return NOISE_CLASS_NAMES.has(simple);
+}
+
+function nodePriority(node) {
+  if (!node) return 0;
+  if (node.kind === 'sql') return 100;
+  if (node.kind === 'table') return 90;
+  if (node.kind === 'method' || node.kind === 'function') {
+    const stereotype = node.meta?.stereotype;
+    let score = stereotype === 'service' ? 80
+      : stereotype === 'mapper' ? 76
+        : stereotype === 'repository' ? 72
+          : stereotype === 'provider' ? 68
+            : stereotype === 'controller' ? 8
+              : 30;
+    const file = String(node.file ?? '').toLowerCase();
+    if (/(?:^|\/)(?:service|manager|biz|mapper)(?:\/|$)/.test(file)) score += 12;
+    if (/(?:^|\/)(?:util|utils|common|framework|config|domain|dto|vo|entity)(?:\/|$)/.test(file)) score -= 15;
+    return score;
+  }
+  return node.kind === 'class' ? 5 : 0;
+}
+
 const CHAIN_EDGE_KINDS = new Set(['handled-by', 'calls', 'implements', 'sql-of', 'reads', 'writes', 'http-calls']);
 
 function escapeRe(text) {
@@ -187,15 +230,17 @@ function entryShape(index, node) {
  * Generic external-entry lookup. HTTP endpoints and RPC service methods are
  * both exposed as "external request -> service method".
  */
-export function findEntries(graph, { protocol = null, target = null, path: rawPath = null, method = null, keyword = null, limit = 10 } = {}) {
+export function findEntries(graph, { protocol = null, target = null, path: rawPath = null, method = null, keyword = null, limit = 3 } = {}) {
   const index = indexOf(graph);
   const protocolFilter = protocol ? String(protocol).toLowerCase() : null;
   const targetText = String(target ?? '').trim().toLowerCase();
   const keywordText = String(keyword ?? '').trim().toLowerCase();
   const queryPath = rawPath ? normalizeRoutePath(rawPath) : null;
   const items = [];
+  let total = 0;
   let pathCapable = 0;
   let skippedNoPath = 0;
+  const maxItems = Math.max(1, Math.min(Number(limit) || 3, 50));
   const pathMatches = (declaredPath, wantedPath) => {
     if (!declaredPath) return false;
     const declared = String(declaredPath).toLowerCase();
@@ -234,8 +279,8 @@ export function findEntries(graph, { protocol = null, target = null, path: rawPa
       const haystack = `${item.target ?? ''} ${item.path ?? ''} ${item.service ?? ''} ${item.operation ?? ''} ${item.file ?? ''} ${node.name}`.toLowerCase();
       if (!haystack.includes(keywordText)) continue;
     }
-    items.push({ ...item, protocol: protocolName });
-    if (items.length >= Math.max(1, Math.min(Number(limit) || 10, 50))) break;
+    total += 1;
+    if (items.length < maxItems) items.push({ ...item, protocol: protocolName });
   }
   const warning = queryPath && skippedNoPath > 0
     ? `path 只对 HTTP/REST 入口有效；已忽略 ${skippedNoPath} 个无路径 RPC 入口`
@@ -243,6 +288,8 @@ export function findEntries(graph, { protocol = null, target = null, path: rawPa
   return {
     query: { protocol: protocolFilter, target: targetText || null, path: queryPath, method, keyword: keywordText || null },
     count: items.length,
+    total,
+    remaining: Math.max(0, total - items.length),
     items,
     ...(pathCapable > 0 ? { pathCapable } : {}),
     ...(skippedNoPath > 0 ? { skippedNoPath } : {}),
@@ -258,12 +305,14 @@ function forwardChain(index, startId, { maxDepth = 5, maxNodes = 15 } = {}) {
     const next = [];
     for (const item of frontier) {
       if (item.depth >= maxDepth) continue;
-      for (const edge of index.outgoing.get(item.id) ?? []) {
-        if (!CHAIN_EDGE_KINDS.has(edge.kind)) continue;
+      const ordered = [...(index.outgoing.get(item.id) ?? [])]
+        .filter((edge) => CHAIN_EDGE_KINDS.has(edge.kind))
+        .sort((a, b) => nodePriority(index.nodesById.get(b.to)) - nodePriority(index.nodesById.get(a.to)));
+      for (const edge of ordered) {
         if (seen.has(edge.to)) continue;
-        seen.add(edge.to);
         const node = index.nodesById.get(edge.to);
-        if (!node) continue;
+        if (!node || isNoiseNode(node)) continue;
+        seen.add(edge.to);
         out.push({
           node: compactNode(node),
           edge: compactEdge(edge),
@@ -290,9 +339,9 @@ function backwardRefs(index, startId, { maxDepth = 3, maxNodes = 10 } = {}) {
       for (const edge of index.incoming.get(item.id) ?? []) {
         if (!['calls', 'handled-by', 'http-calls', 'sql-of', 'defines', 'implements'].includes(edge.kind)) continue;
         if (seen.has(edge.from)) continue;
-        seen.add(edge.from);
         const node = index.nodesById.get(edge.from);
-        if (!node) continue;
+        if (!node || isNoiseNode(node)) continue;
+        seen.add(edge.from);
         out.push({ node: compactNode(node), edge: compactEdge(edge), depth: item.depth + 1 });
         next.push({ id: edge.from, depth: item.depth + 1 });
         if (out.length >= maxNodes) break;

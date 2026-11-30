@@ -144,11 +144,11 @@ test('exposes graph tools only when a graph is available and returns compact cha
 
   const endpoints = await tools.tools.find_endpoints({ method: 'GET', path: '/system/user/list' });
   assert.equal(endpoints.count, 1);
-  assert.equal(endpoints.items[0].handler.name, 'com.demo.UserController#list');
+  assert.equal(endpoints.nodes[endpoints.items[0].handler.h].n, 'com.demo.UserController#list');
 
   const traced = await tools.tools.trace_symbol({ className: 'UserController', method: 'list' });
   assert.equal(traced.found, true);
-  assert.ok(traced.items[0].forward.some((item) => item.node.kind === 'sql'));
+  assert.ok(traced.items[0].forward.some((item) => traced.nodes[item.node.h].k === 'sql'));
 
   const sql = await tools.tools.find_sql({ table: 'sys_user' });
   assert.equal(sql.count, 1);
@@ -160,7 +160,7 @@ test('exposes graph tools only when a graph is available and returns compact cha
   });
   assert.equal(stackResult.matched, 1);
   assert.equal(stackResult.frames[0].matchReason, 'stack-line');
-  assert.ok(stackResult.frames[0].forward.some((item) => item.node.kind === 'sql'));
+  assert.ok(stackResult.frames[0].forward.some((item) => stackResult.nodes[item.node.h].k === 'sql'));
 
   const empty = await tools.tools.trace_symbol({});
   assert.equal(empty.error, true);

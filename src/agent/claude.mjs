@@ -765,7 +765,7 @@ export function buildRepairPrompt(failure, previous = {}) {
 }
 
 export function toolResultText(value) {
-  const text = JSON.stringify(redactValue(value), null, 2);
+  const text = JSON.stringify(redactValue(value));
   if (Buffer.byteLength(text) <= MAX_TOOL_RESULT_BYTES) return text;
   // ensureSpill() should have converted this into a pointer. Never silently
   // drop the tail again: fail loudly so the missing evidence is visible.
@@ -1015,7 +1015,7 @@ export function buildToolShapes(z) {
       edges: z.array(z.object({
         from: z.string(),
         to: z.string(),
-        kind: z.enum(['handled-by', 'calls', 'sql-of', 'reads', 'writes', 'http-calls', 'imports', 'defines', 'member-of', 'implements']),
+        kind: z.enum(['handled-by', 'calls', 'sql-of', 'reads', 'writes', 'http-calls', 'imports', 'maps-to', 'defines', 'member-of', 'implements']),
         confidence: z.enum(['high', 'medium', 'low']).optional(),
         reason: z.string().optional(),
         file: z.string().optional(),

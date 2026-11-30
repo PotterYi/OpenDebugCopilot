@@ -51,7 +51,7 @@ const UPSERT_SPEC = {
           properties: {
             from: { type: 'string' },
             to: { type: 'string' },
-            kind: { enum: ['handled-by', 'calls', 'sql-of', 'reads', 'writes', 'http-calls', 'imports', 'defines', 'member-of', 'implements'] },
+            kind: { enum: ['handled-by', 'calls', 'sql-of', 'reads', 'writes', 'http-calls', 'imports', 'maps-to', 'defines', 'member-of', 'implements'] },
             confidence: { enum: ['high', 'medium', 'low'] },
             reason: { type: 'string' },
             file: { type: 'string' },
