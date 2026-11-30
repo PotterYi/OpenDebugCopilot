@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildStaticGraph, ensureGraphForDiagnosis, loadWorkspaceGraph } from '../../src/graph/build.mjs';
-import { describeGraph, graphKey, graphStaleInfo, loadGraph, saveGraph } from '../../src/graph/store.mjs';
+import { describeGraph, graphFilePath, graphKey, graphStaleInfo, loadGraph, saveGraph } from '../../src/graph/store.mjs';
 import { assembleGraph } from '../../src/graph/schema.mjs';
 import { createTools, toolSpecs } from '../../src/tools/index.mjs';
 import { findEndpoints } from '../../src/graph/query.mjs';
@@ -358,7 +358,10 @@ test('migrates agent edges from a pre-overlay cache before static rebuild', asyn
     meta: { origin: 'agent' },
   });
   built.graph.meta.agent = { at: new Date().toISOString(), addedNodes: 1, addedEdges: 1 };
-  await saveGraph(graphsDir, built.graph);
+  // Simulate a pre-overlay cache from an older schema version. saveGraph()
+  // would reject version 1, so write the legacy file directly.
+  const legacyGraph = { ...built.graph, version: 1 };
+  await writeFile(graphFilePath(graphsDir, roots), JSON.stringify(legacyGraph), 'utf8');
   await rm(overlayFilePath(graphsDir, roots), { force: true });
 
   const rebuilt = await buildStaticGraph({ graphsDir, roots });

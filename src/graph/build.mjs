@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { AppError } from '../core/errors.mjs';
 import path from 'node:path';
 import { resolveFrontendProjectRoot } from '../core/frontend-service.mjs';
@@ -139,19 +139,36 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
   // additions into the static graph. Preserve the extra nodes/edges before the
   // static rebuild overwrites that file.
   if (!loadedOverlay.found) {
-    const previous = await loadGraph(graphsDir, normalizedRoots);
-    if (previous.found && previous.graph?.meta?.agent) {
-      const additions = diffAgentIncrements(graph, previous.graph);
+    // Read the previous cache as raw JSON. Migration must not depend on
+    // validateGraph(): an old schema version would be rejected and the Agent
+    // increments would be silently lost just when a schema upgrade triggers a
+    // rebuild.
+    let previousGraph = null;
+    try {
+      const raw = JSON.parse(await readFile(graphFilePath(graphsDir, normalizedRoots), 'utf8'));
+      if (raw && typeof raw === 'object') previousGraph = raw;
+    } catch {
+      previousGraph = null;
+    }
+    if (previousGraph?.meta?.agent) {
+      const previousView = {
+        nodes: Array.isArray(previousGraph.nodes) ? previousGraph.nodes : [],
+        edges: Array.isArray(previousGraph.edges) ? previousGraph.edges : [],
+      };
+      const additions = diffAgentIncrements(graph, previousView);
       if (additions.nodes.length > 0 || additions.edges.length > 0) {
         const migrated = appendOverlay(null, additions, {
           allowedNodeIds: new Set(graph.nodes.map((node) => node.id)),
         });
-        migrated.overlay.agent = previous.graph.meta.agent ?? migrated.overlay.agent;
+        migrated.overlay.agent = previousGraph.meta.agent ?? migrated.overlay.agent;
         await saveOverlay(graphsDir, normalizedRoots, migrated.overlay);
         loadedOverlay = { found: true, overlay: migrated.overlay, file: loadedOverlay.file };
         progress({
           label: `迁移旧图 Agent 增量：${migrated.addedNodes} 节点 / ${migrated.addedEdges} 边`,
-          status: 'done',
+          status: migrated.addedEdges > 0 ? 'done' : 'error',
+          detail: migrated.addedEdges === 0 && additions.edges.length > 0
+            ? `${additions.edges.length} 条旧边在新 schema 下无法迁移`
+            : null,
         });
       }
     }
