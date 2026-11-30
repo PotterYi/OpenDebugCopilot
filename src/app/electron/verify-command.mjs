@@ -1,6 +1,60 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { accessSync, constants as fsConstants } from 'node:fs';
+import path from 'node:path';
 import { killProcessTree, waitForExit } from './dev-server.mjs';
 import { createVerifyOutputScanner } from '../../core/verify-output.mjs';
+
+const COMMAND_NOT_FOUND_RE = /(?:is not recognized as an internal or external command|不是内部或外部命令|command not found|not found: command)/i;
+
+function missingCommandFromOutput(command, output) {
+  const text = String(output ?? '');
+  const quoted = /["']([^"']+)["']\s*(?:不是|is not recognized)/i.exec(text);
+  if (quoted) return quoted[1].split('/').pop().split(String.fromCharCode(92)).pop();
+  const sh = /([A-Za-z0-9_./-]+):\s*(?:command not found|not found)/i.exec(text);
+  if (sh) return sh[1].split('/').pop().split(String.fromCharCode(92)).pop();
+  return String(command ?? '').trim().split(/\s+/)[0] || null;
+}
+
+function firstShellToken(command) {
+  const text = String(command ?? '').trim();
+  const quoted = /^"([^"]+)"/.exec(text) || /^'([^']+)'/.exec(text);
+  if (quoted) return quoted[1];
+  return text.split(/\s+/)[0] || '';
+}
+
+function missingExecutable(command, cwd) {
+  const text = String(command ?? '').trim();
+  if (!text || /[;&|<>$`()]/.test(text)) return null;
+  const token = firstShellToken(text);
+  if (!token || token.includes('=')) return null;
+  if (token.includes('/') || token.includes(String.fromCharCode(92))) {
+    const target = path.resolve(cwd ?? process.cwd(), token);
+    try {
+      accessSync(target, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
+      return null;
+    } catch {
+      return path.basename(token);
+    }
+  }
+  const probe = process.platform === 'win32' ? 'where' : 'which';
+  const result = spawnSync(probe, [token], { windowsHide: true, timeout: 4000, stdio: 'ignore' });
+  if (result.error) return null;
+  return result.status === 0 ? null : token;
+}
+
+function detectEnvironmentUnavailable({ command, exitCode, output }) {
+  const text = String(output ?? '');
+  const missing = exitCode === 9009 || exitCode === 127
+    || COMMAND_NOT_FOUND_RE.test(text)
+    || /not recognized as a name of a cmdlet|The system cannot find the path specified/i.test(text);
+  if (!missing) return null;
+  const name = missingCommandFromOutput(command, text);
+  return {
+    unavailable: true,
+    unavailableReason: name ? `验证环境缺少 ${name}` : '验证环境缺少所需命令',
+    missingCommand: name,
+  };
+}
 
 /**
  * Run the user-configured verification command once, with a hard timeout.
@@ -23,6 +77,27 @@ export async function runVerifyCommand({
 }) {
   const startedAt = Date.now();
   const scanner = createVerifyOutputScanner({ phase, command });
+  const missing = missingExecutable(command, cwd);
+  if (missing) {
+    return {
+      ok: false,
+      unavailable: true,
+      unavailableReason: `验证环境缺少 ${missing}`,
+      missingCommand: missing,
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      durationMs: Date.now() - startedAt,
+      command,
+      cwd,
+      output: `验证环境缺少 ${missing}`,
+      truncated: false,
+      outputTruncated: false,
+      suspicions: [],
+      testSummary: null,
+      error: null,
+    };
+  }
   let child;
   try {
     child = spawn(command, {
@@ -94,8 +169,10 @@ export async function runVerifyCommand({
 
   const ok = !timedOut && exit.code === 0;
   const analysis = scanner.finish();
+  const environment = detectEnvironmentUnavailable({ command, exitCode: exit.code ?? null, output });
   return {
     ok,
+    ...(environment ?? {}),
     exitCode: exit.code ?? null,
     signal: exit.signal ?? null,
     timedOut,

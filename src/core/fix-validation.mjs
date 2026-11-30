@@ -1,4 +1,5 @@
 import { access, readdir, readFile, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { resolveFrontendProjectRoot } from './frontend-service.mjs';
 import { runVerifyCommand } from '../app/electron/verify-command.mjs';
@@ -10,6 +11,20 @@ async function exists(target) {
   try {
     await access(target);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function commandAvailable(command, args = ['--version']) {
+  try {
+    const result = spawnSync(command, args, {
+      shell: true,
+      windowsHide: true,
+      timeout: 5000,
+      stdio: 'ignore',
+    });
+    return result.status === 0;
   } catch {
     return false;
   }
@@ -130,12 +145,30 @@ async function packageTestHint(projectRoot) {
 
 async function backendPlan(startRoots) {
   const commands = [];
+  const hints = [];
   for (const start of startRoots.filter(Boolean)) {
     const maven = await findUp(start, ['pom.xml']);
     if (maven) {
-      commands.push({ phase: 'build', required: true, source: 'auto', command: 'mvn -q -DskipTests compile', cwd: maven.dir });
+      const wrapper = process.platform === 'win32'
+        ? path.join(maven.dir, 'mvnw.cmd')
+        : path.join(maven.dir, 'mvnw');
+      let prefix = null;
+      if (await exists(wrapper)) {
+        prefix = process.platform === 'win32' ? 'mvnw.cmd' : './mvnw';
+      } else if (commandAvailable('mvn', ['-v'])) {
+        prefix = 'mvn';
+      } else {
+        hints.push({
+          phase: 'build',
+          command: 'mvn -q -DskipTests compile',
+          cwd: maven.dir,
+          reason: '验证环境缺少 mvn（未找到 mvnw 包装器）',
+        });
+        continue;
+      }
+      commands.push({ phase: 'build', required: true, source: 'auto', command: `${prefix} -q -DskipTests compile`, cwd: maven.dir });
       if (await hasTestTree(maven.dir)) {
-        commands.push({ phase: 'test', required: false, source: 'auto', command: 'mvn -q test', cwd: maven.dir });
+        commands.push({ phase: 'test', required: false, source: 'auto', command: `${prefix} -q test`, cwd: maven.dir });
       }
       continue;
     }
@@ -144,9 +177,20 @@ async function backendPlan(startRoots) {
       const wrapper = process.platform === 'win32'
         ? path.join(gradle.dir, 'gradlew.bat')
         : path.join(gradle.dir, 'gradlew');
-      const prefix = await exists(wrapper)
-        ? (process.platform === 'win32' ? 'gradlew.bat' : './gradlew')
-        : 'gradle';
+      let prefix = null;
+      if (await exists(wrapper)) {
+        prefix = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
+      } else if (commandAvailable('gradle')) {
+        prefix = 'gradle';
+      } else {
+        hints.push({
+          phase: 'build',
+          command: 'gradle compileJava -x test',
+          cwd: gradle.dir,
+          reason: '验证环境缺少 gradle（未找到 gradlew 包装器）',
+        });
+        continue;
+      }
       commands.push({ phase: 'build', required: true, source: 'auto', command: `${prefix} compileJava -x test`, cwd: gradle.dir });
       if (await hasTestTree(gradle.dir)) {
         commands.push({ phase: 'test', required: false, source: 'auto', command: `${prefix} test`, cwd: gradle.dir });
@@ -161,7 +205,7 @@ async function backendPlan(startRoots) {
       }
     }
   }
-  return commands;
+  return { commands, hints };
 }
 
 async function frontendPlan(startRoots) {
@@ -314,8 +358,9 @@ async function resolveValidationPlan({
   }
 
   const frontend = await frontendPlan(frontendRoots.filter(Boolean));
+  const backend = await backendPlan(backendRoots.filter(Boolean));
   const commands = [
-    ...await backendPlan(backendRoots.filter(Boolean)),
+    ...backend.commands,
     ...frontend.commands,
     ...await pythonPlan(pythonRoots.filter(Boolean)),
   ];
@@ -327,7 +372,7 @@ async function resolveValidationPlan({
     return true;
   }).filter((entry) => runTests || entry.phase !== 'test');
   const hintSeen = new Set();
-  const hints = frontend.hints.filter((entry) => {
+  const hints = [...backend.hints, ...frontend.hints].filter((entry) => {
     const key = `${entry.cwd}\0${entry.command}`;
     if (hintSeen.has(key)) return false;
     hintSeen.add(key);
@@ -449,18 +494,22 @@ export async function runWorkspaceCheck({
     });
   }
   if (commands.length === 0) {
+    const environmentHint = plan.hints.find((hint) => hint.phase === 'build' && /缺少/.test(hint.reason ?? ''));
     return {
       status: 'skipped',
       ok: true,
-      buildStatus: 'skipped',
+      buildStatus: environmentHint ? 'unavailable' : 'skipped',
       testStatus: 'skipped',
-      reason: plan.hints.length > 0
-        ? '未检测到可自动执行的构建/测试命令；找到的前端测试脚本仅提示'
-        : '未配置验证命令，且未识别到可用的构建/测试命令',
+      unavailableReason: environmentHint?.reason ?? null,
+      reason: environmentHint?.reason
+        ?? (plan.hints.length > 0
+          ? '未检测到可自动执行的构建/测试命令；找到的前端测试脚本仅提示'
+          : '未配置验证命令，且未识别到可用的构建/测试命令'),
       commands: [],
       buildCommands: [],
       testCommands: [],
       testHints: plan.hints,
+      environmentHints: plan.hints,
       testsAvailable: plan.testsAvailable,
       durationMs: 0,
       output: '',
@@ -483,7 +532,7 @@ export async function runWorkspaceCheck({
       source: target.source ?? 'auto',
     });
     logParts.push(`[${target.phase}] $ ${result.command}\n(cwd: ${result.cwd})\n${result.output ?? ''}`);
-    if (!result.ok && (target.phase === 'build' || target.required !== false)) break;
+    if (!result.ok && !result.unavailable && (target.phase === 'build' || target.required !== false)) break;
   }
 
   const suspicions = results.flatMap((entry) => (entry.suspicions ?? []).map((item) => ({
@@ -495,16 +544,24 @@ export async function runWorkspaceCheck({
     .map((entry) => entry.testSummary)
     .filter(Boolean)
     .sort((a, b) => (b.tests ?? 0) - (a.tests ?? 0))[0] ?? null;
-  const buildResults = results.filter((entry) => entry.phase === 'build');
-  const testResults = results.filter((entry) => entry.phase === 'test');
+  const buildResults = results.filter((entry) => entry.phase === 'build' && !entry.unavailable);
+  const unavailableBuilds = results.filter((entry) => entry.phase === 'build' && entry.unavailable);
+  const testResults = results.filter((entry) => entry.phase === 'test' && !entry.unavailable);
+  const unavailableTests = results.filter((entry) => entry.phase === 'test' && entry.unavailable);
   const buildFailure = buildResults.find((entry) => !entry.ok) ?? null;
   const testFailure = testResults.find((entry) => !entry.ok) ?? null;
   const requiredTestFailure = testResults.find((entry) => !entry.ok && entry.required) ?? null;
   const testRequired = testResults.some((entry) => entry.required);
   const buildStatus = buildFailure ? 'failed'
-    : buildResults.length > 0 ? 'passed' : 'skipped';
+    : buildResults.length > 0 ? 'passed'
+      : unavailableBuilds.length > 0 ? 'unavailable' : 'skipped';
   const testStatus = testFailure ? 'failed'
-    : testResults.length > 0 ? 'passed' : 'skipped';
+    : testResults.length > 0 ? 'passed'
+      : unavailableTests.length > 0 ? 'unavailable' : 'skipped';
+  const unavailableReason = unavailableBuilds[0]?.unavailableReason
+    ?? unavailableTests[0]?.unavailableReason
+    ?? plan.hints.find((hint) => hint.phase === 'build' && /缺少/.test(hint.reason ?? ''))?.reason
+    ?? null;
   const blockingError = buildFailure
     ? (buildFailure.timedOut ? `构建验证超时：${buildFailure.command}` : `构建验证失败：${buildFailure.command}`)
     : (requiredTestFailure
@@ -518,10 +575,12 @@ export async function runWorkspaceCheck({
     : (buildStatus === 'passed' || testStatus === 'passed' ? 'passed' : 'skipped');
   const testReason = testStatus === 'failed'
     ? (testRequired ? '测试失败（已阻断）' : '测试失败（未阻断，需人工确认）')
-    : (testStatus === 'skipped'
-      ? (plan.hints.length > 0
-        ? '检测到前端测试脚本，但仅提示、不自动执行'
-        : (buildStatus === 'failed' ? '构建失败，未执行测试' : '未检测到可自动运行的测试命令'))
+    : (testStatus === 'skipped' || testStatus === 'unavailable'
+      ? (unavailableReason
+        ? unavailableReason
+        : (plan.hints.length > 0
+          ? '检测到前端测试脚本，但仅提示、不自动执行'
+          : (buildStatus === 'failed' ? '构建失败，未执行测试' : '未检测到可自动运行的测试命令')))
       : null);
 
   if (runDir) {
@@ -542,6 +601,7 @@ export async function runWorkspaceCheck({
     phase: entry.phase,
     required: entry.required,
     source: entry.source,
+    ...(entry.unavailable ? { unavailable: true, unavailableReason: entry.unavailableReason, missingCommand: entry.missingCommand } : {}),
   });
   return {
     status,
@@ -552,20 +612,24 @@ export async function runWorkspaceCheck({
     testRequired,
     testBlocking: Boolean(requiredTestFailure),
     error: blockingError,
+    unavailableReason,
     testError,
     testReason,
     suspicions,
     testSummary,
     outputTruncated: results.some((entry) => entry.outputTruncated),
     reason: status === 'skipped'
-      ? (buildStatus === 'skipped' && testStatus === 'skipped'
-        ? '未检测到可自动执行的构建/测试命令'
-        : null)
+      ? (unavailableReason
+        ? `构建/测试环境不可用：${unavailableReason}`
+        : (buildStatus === 'skipped' && testStatus === 'skipped'
+          ? '未检测到可自动执行的构建/测试命令'
+          : null))
       : (buildStatus === 'skipped' && testStatus === 'passed' ? '未检测到构建命令，仅运行测试' : null),
     commands: results.map(serialize),
     buildCommands: buildResults.map(serialize),
     testCommands: testResults.map(serialize),
     testHints: plan.hints,
+    environmentHints: plan.hints,
     testsAvailable: plan.testsAvailable,
     durationMs: results.reduce((sum, result) => sum + (result.durationMs ?? 0), 0),
     buildDurationMs: buildResults.reduce((sum, result) => sum + (result.durationMs ?? 0), 0),
@@ -589,10 +653,10 @@ export function applyVerificationGate(gates, verification, { name = 'compile-sel
   const buildCheck = {
     name,
     ok: buildStatus !== 'failed',
-    ...(buildStatus === 'skipped' ? { severity: 'warn' } : {}),
+    ...(buildStatus === 'skipped' || buildStatus === 'unavailable' ? { severity: 'warn' } : {}),
     detail: buildStatus === 'failed'
       ? (verification.error ?? 'build failed')
-      : `build=${buildStatus}${buildCommands.length ? `；${buildCommands.join('；')}` : ''}`,
+      : `build=${buildStatus}${buildCommands.length ? `；${buildCommands.join('；')}` : ''}${verification.unavailableReason ? `；${verification.unavailableReason}` : ''}`,
   };
   const derivedTestName = testName ?? (name.includes('compile') ? name.replace('compile', 'test') : 'test-self-check');
   const testDetail = [

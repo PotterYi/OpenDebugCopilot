@@ -65,3 +65,17 @@ test('annotates successful commands whose output contradicts success', async (t)
   assert.equal(tests.testSummary.tests, 0);
   assert.ok(tests.suspicions.some((item) => item.code === 'zero-tests'));
 });
+
+test('distinguishes a missing command from a real build failure', async (t) => {
+  const cwd = await fixture(t, '');
+  const result = await runVerifyCommand({
+    command: 'definitely-not-a-real-command-xyz --version',
+    cwd,
+    phase: 'build',
+    timeoutMs: 10_000,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.unavailable, true);
+  assert.match(result.unavailableReason, /验证环境缺少/);
+  assert.match(result.missingCommand, /definitely-not-a-real-command-xyz/);
+});

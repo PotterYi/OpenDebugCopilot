@@ -2026,6 +2026,8 @@ function renderWorkspaceVerification(verification) {
     summary.append(el('span', 'badge error', '构建自检失败'));
   } else if (buildStatus === 'passed') {
     summary.append(el('span', 'badge ok', '构建自检通过'));
+  } else if (buildStatus === 'unavailable') {
+    summary.append(el('span', 'badge', '构建环境不可用'));
   } else {
     summary.append(el('span', 'badge', verification.detectionError ? '未能探测构建命令' : '未执行构建自检'));
   }
@@ -2035,6 +2037,8 @@ function renderWorkspaceVerification(verification) {
       `badge ${verification.testBlocking ? 'error' : ''}`,
       verification.testBlocking ? '测试失败（已阻断）' : '测试失败（未阻断）',
     ));
+  } else if (testStatus === 'unavailable') {
+    summary.append(el('span', 'badge', '测试环境不可用'));
   } else if (testStatus === 'passed') {
     if (verification.testSummary?.tests === 0) {
       summary.append(el('span', 'badge', '测试通过（0 个用例，存疑）'));
@@ -2062,6 +2066,14 @@ function renderWorkspaceVerification(verification) {
       verification.testBlocking ? 'error-text small' : 'muted small',
       `${verification.testBlocking ? '测试失败（已阻断）' : '测试失败（未阻断，需人工确认）'}${verification.testError ? `：${verification.testError}` : ''}`,
     ));
+  }
+  for (const hint of verification.environmentHints ?? []) {
+    if (hint.phase === 'build' && hint.reason) {
+      block.append(el('p', 'muted small', `构建环境：${hint.reason}`));
+    }
+  }
+  if (buildStatus === 'unavailable' && verification.unavailableReason) {
+    block.append(el('p', 'muted small', verification.unavailableReason));
   }
   if (testStatus === 'skipped' && verification.testHints?.length) {
     for (const hint of verification.testHints) {

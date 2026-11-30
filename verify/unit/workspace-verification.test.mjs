@@ -313,3 +313,25 @@ test('output suspicions are warnings and do not turn the verification red', asyn
   assert.equal(check.severity, 'warn');
   assert.match(check.detail, /BUILD FAILURE/);
 });
+
+test('missing toolchain is unavailable, not a failed build, and gates stay warning-level', async (t) => {
+  const { sourceRoot } = await prepare(t);
+  const verification = await runWorkspaceCheck({
+    roots: { sourceRoot },
+    verifyCommand: 'definitely-not-a-real-build-tool-xyz',
+    projectRoot: sourceRoot,
+  });
+  assert.equal(verification.buildStatus, 'unavailable');
+  assert.equal(verification.status, 'skipped');
+  assert.equal(verification.ok, true);
+  assert.equal(verification.error, null);
+  assert.match(verification.unavailableReason, /验证环境缺少/);
+
+  const gates = applyVerificationGate({ ok: true, checks: [] }, verification);
+  assert.equal(gates.ok, true);
+  const check = gates.checks.find((item) => item.name === 'compile-self-check');
+  assert.equal(check.ok, true);
+  assert.equal(check.severity, 'warn');
+  assert.match(check.detail, /build=unavailable/);
+  assert.match(check.detail, /验证环境缺少/);
+});

@@ -199,6 +199,7 @@ function verificationProgress(verification, scopeLabel) {
   const testStatus = verification?.testStatus ?? 'skipped';
   let label = `${scopeLabel}未执行构建自检`;
   if (buildStatus === 'failed') label = `${scopeLabel}构建自检失败`;
+  else if (buildStatus === 'unavailable') label = `${scopeLabel}构建环境不可用`;
   else if (verification?.status === 'failed' && testStatus === 'failed') label = `${scopeLabel}必需测试失败`;
   else if (testStatus === 'failed') {
     label = buildStatus === 'passed'
@@ -211,7 +212,7 @@ function verificationProgress(verification, scopeLabel) {
   return {
     label,
     level: failed ? 'error' : 'done',
-    detail: verification?.error ?? verification?.testError ?? verification?.testReason ?? verification?.reason,
+    detail: verification?.error ?? verification?.testError ?? verification?.testReason ?? verification?.unavailableReason ?? verification?.reason,
   };
 }
 

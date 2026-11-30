@@ -561,13 +561,15 @@ export function renderMarkdown(report) {
     const verification = report.verification;
     const buildStatus = verification.buildStatus ?? verification.status;
     const testStatus = verification.testStatus ?? 'skipped';
-    const buildLabel = buildStatus === 'passed' ? '通过' : buildStatus === 'failed' ? '失败' : '未执行';
+    const buildLabel = buildStatus === 'passed' ? '通过'
+      : buildStatus === 'failed' ? '失败'
+        : buildStatus === 'unavailable' ? '不可用' : '未执行';
     const zeroTests = verification.testSummary && verification.testSummary.tests === 0;
     const testLabel = testStatus === 'passed'
       ? (zeroTests ? '通过（0 个用例，存疑）' : '通过')
       : testStatus === 'failed'
         ? `失败（${verification.testBlocking ? '已阻断' : '未阻断，需人工确认'}）`
-        : '未执行';
+        : testStatus === 'unavailable' ? '不可用' : '未执行';
     lines.push(
       '',
       '## 构建自检',
@@ -575,6 +577,9 @@ export function renderMarkdown(report) {
       `- 状态：${buildLabel}${verification.mode ? `（${verification.mode}）` : ''}`,
       ...(verification.buildCommands?.length ? [`- 命令：${verification.buildCommands.join('；')}`] : []),
       ...(verification.error ? [`- 错误：${verification.error}`] : []),
+      ...(buildStatus === 'unavailable' && verification.unavailableReason ? [`- 说明：${verification.unavailableReason}`] : []),
+      ...((verification.environmentHints ?? []).filter((hint) => hint.phase === 'build' && hint.reason)
+        .map((hint) => `- 环境：${hint.reason}`)),
       ...(buildStatus === 'skipped' && verification.reason ? [`- 说明：${verification.reason}`] : []),
       '',
       '## 测试自检',

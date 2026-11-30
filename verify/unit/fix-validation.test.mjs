@@ -122,3 +122,42 @@ test('detects Go and Python test commands when tests exist', async (t) => {
   });
   assert.ok(py.some((entry) => entry.phase === 'test' && entry.command.includes('pytest')));
 });
+
+test('prefers mvnw over a bare mvn command', async (t) => {
+  await rm(TMP, { recursive: true, force: true });
+  const backend = path.join(TMP, 'mvnw-project');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await writeFile(path.join(backend, 'pom.xml'), '<project/>', 'utf8');
+  const wrapper = process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw';
+  await writeFile(path.join(backend, wrapper), process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', 'utf8');
+  const commands = await resolveValidationCommands({
+    fixes: [{ ...fix, root: 'backend', file: 'src/A.java' }],
+    roots: { sourceRoot: backend },
+    projectRoot: TMP,
+  });
+  assert.ok(commands.length >= 1);
+  assert.match(commands[0].command, /mvnw/);
+  assert.ok(!commands[0].command.startsWith('mvn '));
+});
+
+test('does not emit a required mvn command when mvn is unavailable', async (t) => {
+  await rm(TMP, { recursive: true, force: true });
+  const backend = path.join(TMP, 'mvn-missing');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await writeFile(path.join(backend, 'pom.xml'), '<project/>', 'utf8');
+  const { detectValidationPlan } = await import('../../src/core/fix-validation.mjs');
+  const oldPath = process.env.PATH;
+  process.env.PATH = '';
+  try {
+    const plan = await detectValidationPlan({
+      roots: { sourceRoot: backend },
+      projectRoot: TMP,
+    });
+    assert.equal(plan.commands.some((entry) => /mvn/.test(entry.command)), false);
+    assert.ok(plan.hints.some((hint) => hint.phase === 'build' && /缺少 mvn/.test(hint.reason)));
+  } finally {
+    process.env.PATH = oldPath;
+  }
+});
