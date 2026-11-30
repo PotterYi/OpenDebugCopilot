@@ -4,7 +4,7 @@
  * from both the Electron main process and unit tests.
  */
 
-export const GRAPH_VERSION = 1;
+export const GRAPH_VERSION = 2;
 
 export const NODE_KINDS = Object.freeze([
   'endpoint',
