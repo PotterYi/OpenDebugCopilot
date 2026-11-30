@@ -1,14 +1,34 @@
 :root {
-  --bg: #0f1115;
-  --panel: #171a21;
-  --panel-2: #1e222b;
-  --text: #e6e8ee;
-  --muted: #8b93a7;
+  color-scheme: dark;
+  --bg: #252629;
+  --panel: #323436;
+  --panel-2: #3a3d42;
+  --panel-3: #2b2d30;
+  --code-bg: #1f2023;
+  --text: #e3e5e8;
+  --muted: #a0a4ad;
   --accent: #4f8cff;
-  --border: #2a2f3a;
+  --border: #44474d;
   --danger: #ff6b6b;
+  --scrollbar-track: #252629;
+  --scrollbar-thumb: #55595f;
+  --scrollbar-thumb-hover: #6b7077;
 }
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+*::-webkit-scrollbar { width: 12px; height: 12px; }
+*::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 2px solid var(--scrollbar-track);
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
+*::-webkit-scrollbar-corner { background: var(--scrollbar-track); }
+*::-webkit-scrollbar-button { width: 0; height: 0; }
 body {
   margin: 0;
   font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
@@ -22,7 +42,7 @@ body {
   height: 48px;
   padding: 0 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--panel);
+  background: var(--panel-3);
 }
 .brand { font-weight: 600; letter-spacing: .3px; }
 .status { color: var(--muted); font-size: 12px; }
@@ -339,7 +359,7 @@ button:disabled:hover { filter: grayscale(0.55); }
   margin: 0;
   max-height: 180px;
   overflow: auto;
-  background: #12151c;
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px 8px;
@@ -470,7 +490,7 @@ button:disabled:hover { filter: grayscale(0.55); }
 }
 .detail { white-space: normal; font-family: inherit; }
 .code-block {
-  background: #12151c;
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px;
@@ -595,7 +615,7 @@ button:disabled:hover { filter: grayscale(0.55); }
   margin: 0;
   max-height: 260px;
   overflow: auto;
-  background: #12151c;
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px 8px;
@@ -659,7 +679,7 @@ button:disabled:hover { filter: grayscale(0.55); }
   margin: 6px 0 0;
   max-height: 160px;
   overflow: auto;
-  background: #12151c;
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px 8px;

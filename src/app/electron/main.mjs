@@ -1886,7 +1886,7 @@ function createWindow(url) {
     width: 1280,
     height: 820,
     show: !smoke,
-    backgroundColor: '#0f1115',
+    backgroundColor: '#252629',
     title: 'DebugCopilot',
     webPreferences: {
       preload: path.join(HERE, 'preload.cjs'),
@@ -1982,6 +1982,16 @@ async function runSmoke(window, host, service) {
             && Boolean(document.getElementById('advanced-config')),
           advancedHiddenByDefault: document.getElementById('advanced-config')?.hidden === true,
           buildProbeInAdvanced: Boolean(document.getElementById('advanced-config')?.querySelector('[name="buildProbeRoot"]')),
+          theme: (() => {
+            const rootStyle = getComputedStyle(document.documentElement);
+            return {
+              bg: rootStyle.getPropertyValue('--bg').trim(),
+              panel: rootStyle.getPropertyValue('--panel').trim(),
+              thumb: rootStyle.getPropertyValue('--scrollbar-thumb').trim(),
+              colorScheme: rootStyle.colorScheme,
+              bodyBg: getComputedStyle(document.body).backgroundColor,
+            };
+          })(),
           extraSourceRootsFieldPresent: Boolean(document.querySelector('[name="extraSourceRoots"]')),
           logParserFieldPresent: Boolean(document.querySelector('[name="logParser"]')),
           modelModalPresent: Boolean(document.getElementById('model-modal')),
