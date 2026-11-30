@@ -287,3 +287,46 @@ public class UserServiceImpl {
   const traced = traceSymbol(graph, { className: 'UserServiceImpl', method: 'page' });
   assert.ok(traced.items[0].forward.some((item) => item.node.kind === 'table' && item.node.name === 'sys_user'));
 });
+
+test('resolves mapper fields declared in a generic superclass with concrete type args', async (t) => {
+  const backend = path.join(TMP, 'generic-manager');
+  await mkdir(backend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/domain/SysUser.java', `package com.demo.domain;
+import com.baomidou.mybatisplus.annotation.TableName;
+@TableName("sys_user")
+public class SysUser { private Long id; }
+`);
+  await write(backend, 'src/main/java/com/demo/mapper/UserMapper.java', `package com.demo.mapper;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.demo.domain.SysUser;
+public interface UserMapper extends BaseMapper<SysUser> { }
+`);
+  await write(backend, 'src/main/java/com/demo/manager/BaseManagerImpl.java', `package com.demo.manager;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+public class BaseManagerImpl<M extends BaseMapper<T>, T> {
+    protected M mapper;
+}
+`);
+  await write(backend, 'src/main/java/com/demo/manager/UserManagerImpl.java', `package com.demo.manager;
+import com.demo.mapper.UserMapper;
+import com.demo.domain.SysUser;
+import org.springframework.stereotype.Service;
+@Service
+public class UserManagerImpl extends BaseManagerImpl<UserMapper, SysUser> implements UserManager {
+    public Object page() { return mapper.selectPage(null, null); }
+}
+`);
+  await write(backend, 'src/main/java/com/demo/manager/UserManager.java', `package com.demo.manager;
+public interface UserManager { Object page(); }
+`);
+  const result = await indexJava({ backendRoot: backend });
+  const graph = assembleGraph(result.nodes, result.edges, { roots: { backendRoot: backend } });
+  const page = graph.nodes.find((node) => node.kind === 'method' && node.name.endsWith('UserManagerImpl#page'));
+  const selectPage = graph.nodes.find((node) => node.kind === 'method' && node.name.includes('UserMapper#selectPage'));
+  assert.ok(page && selectPage, JSON.stringify(graph.nodes.filter((node) => node.kind === 'method').map((node) => node.name)));
+  assert.ok(graph.edges.some((edge) => edge.from === page.id && edge.to === selectPage.id));
+  assert.ok(graph.edges.some((edge) => edge.from === selectPage.id && edge.to === 'table:sys_user'));
+  const traced = traceSymbol(graph, { className: 'UserManagerImpl', method: 'page' });
+  assert.ok(traced.items[0].forward.some((item) => item.node.kind === 'table' && item.node.name === 'sys_user'));
+});

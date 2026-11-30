@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.40 |
+| 文档版本 | v1.41 |
 | 更新日期 | 2026-11-18 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.41 | 2026-11-30 | 泛型父类字段解析：沿 extends 链查字段并用子类泛型实参替换父类类型参数；`BaseManagerImpl<M,T>.mapper` 在子类中解析为具体 Mapper，恢复 Manager→Mapper/表链路；新增测试，全量 466 个测试通过 |
 | v1.40 | 2026-11-30 | 图谱输出优化：MyBatis-Plus BaseMapper/@TableName 合成方法并连表；工具结果改紧凑 JSON；节点短句柄去重；过滤 ResultModel 等噪声并按业务调用优先排序；find_entries 默认 3 条并返回 total/remaining；全量 465 个测试通过 |
 | v1.39 | 2026-11-26 | 图谱新鲜度：修复 `extends ... implements` 父类解析；构建时保存文件 mtime/size+目录 mtime 签名，嵌套源码修改/新增文件都会判 stale；诊断发现过期自动重建（失败沿用旧图）；新增自动重建测试，全量 461 个测试通过 |
 | v1.38 | 2026-11-26 | 工作区自动收尾：新诊断/继续诊断开始前自动 keep 忘记确认的旧 workspace journal（保留文件并释放锁），排除当前活动诊断/追问；进度条提示；新增 workspace-recovery 2 个测试，全量 460 个测试通过 |

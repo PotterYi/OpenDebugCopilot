@@ -211,6 +211,39 @@ function parseTypeName(text) {
   return { raw: withoutGenerics, simple };
 }
 
+function splitClassHeader(header) {
+  let text = String(header ?? '').trim();
+  if (!text.startsWith('<')) return { typeParamsRaw: '', rest: text };
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '<') depth += 1;
+    else if (text[i] === '>') {
+      depth -= 1;
+      if (depth === 0) return { typeParamsRaw: text.slice(1, i), rest: text.slice(i + 1).trim() };
+    }
+  }
+  return { typeParamsRaw: '', rest: text };
+}
+
+function parseTypeParameters(raw) {
+  return rawTypeList(raw).map((item) => {
+    const match = /^([A-Za-z_$][\w$]*)/.exec(item);
+    if (!match) return null;
+    const boundMatch = /[ 	]extends[ 	]+([\s\S]+)$/.exec(item);
+    return {
+      name: match[1],
+      boundsRaw: boundMatch ? boundMatch[1].trim() : '',
+    };
+  }).filter(Boolean);
+}
+
+function parseRawGeneric(raw) {
+  const text = String(raw ?? '').trim();
+  const match = /^([\w.$]+)\s*<([\s\S]+)>$/.exec(text);
+  if (!match) return { base: text.split('.')[0] === text ? text : text, args: [] };
+  return { base: match[1], args: rawTypeList(match[2]) };
+}
+
 function rawTypeList(text) {
   const out = [];
   let depth = 0;
@@ -558,10 +591,13 @@ function parseJavaFile(text, relativeFile) {
     if (close === -1) continue;
     const annotations = parseAnnotationList(match[1], 0, match[1].length);
     const header = match[4] ?? '';
-    const implementsMatch = /\bimplements\s+([^{]+?)(?=\bpermits\b|$)/i.exec(header);
-    const extendsMatch = /\bextends\s+([^{]+?)(?=\bimplements\b|\bpermits\b|$)/i.exec(header);
+    const { typeParamsRaw, rest: declarationRest } = splitClassHeader(header);
+    const implementsMatch = /\bimplements\s+([^{]+?)(?=\bpermits\b|$)/i.exec(declarationRest);
+    const extendsMatch = /\bextends\s+([^{]+?)(?=\bimplements\b|\bpermits\b|$)/i.exec(declarationRest);
     const extendsTypes = extendsMatch ? typeList(extendsMatch[1]) : [];
     const extendsRaw = extendsMatch ? extendsMatch[1].trim() : '';
+    const extendsRawTypes = rawTypeList(extendsRaw);
+    const parentGeneric = parseRawGeneric(extendsRawTypes[0] ?? '');
     const implementsTypes = [
       ...(implementsMatch ? typeList(implementsMatch[1]) : []),
       ...(kind === 'interface' && extendsMatch ? typeList(extendsMatch[1]) : []),
@@ -574,6 +610,9 @@ function parseJavaFile(text, relativeFile) {
       implementsTypes,
       extendsTypes,
       extendsRaw,
+      extendsRawTypes,
+      parentGeneric,
+      typeParams: parseTypeParameters(typeParamsRaw),
       open,
       close,
       line: lineAt(starts, match.index),
@@ -927,11 +966,53 @@ export async function indexJava({
       for (const local of cls.locals) if (local.type) referenced.add(local.type);
       for (const type of [...(cls.extendsTypes ?? []), ...(cls.implementsTypes ?? [])]) referenced.add(type);
       if (cls.baseMapperEntity) referenced.add(cls.baseMapperEntity);
+      for (const arg of cls.parentGeneric?.args ?? []) {
+        const type = parseTypeName(String(arg).replace(/^\?\s*(?:extends|super)\s+/, '')).simple;
+        if (type) referenced.add(type);
+      }
     }
     for (const name of referenced) {
       if (addSelected(name)) changed = true;
     }
   }
+
+  const substituteBinding = (type, bindings) => {
+    const simple = String(type ?? '');
+    return bindings.get(simple) ?? simple;
+  };
+  const bindingsForParent = (child, parent, childBindings = new Map()) => {
+    const rawArgs = child.parentGeneric?.args ?? [];
+    const bindings = new Map();
+    (parent.typeParams ?? []).forEach((param, index) => {
+      const rawArg = rawArgs[index];
+      if (!rawArg) return;
+      const stripped = String(rawArg).replace(/^\?\s*(?:extends|super)\s+/, '');
+      const simple = parseTypeName(stripped).simple;
+      if (simple) bindings.set(param.name, substituteBinding(simple, childBindings));
+    });
+    return bindings;
+  };
+  const parentClassOf = (cls) => {
+    const type = cls.parentGeneric?.base ?? cls.extendsTypes?.[0];
+    return type ? resolveClass(type) : null;
+  };
+  const fieldInHierarchy = (cls, fieldName) => {
+    let current = cls;
+    let bindings = new Map();
+    const seen = new Set();
+    while (current && !seen.has(current.fqcn)) {
+      seen.add(current.fqcn);
+      const field = current.fields.find((item) => item.name === fieldName);
+      if (field) {
+        return { field, type: substituteBinding(field.type, bindings), owner: current };
+      }
+      const parent = parentClassOf(current);
+      if (!parent) break;
+      bindings = bindingsForParent(current, parent, bindings);
+      current = parent;
+    }
+    return null;
+  };
 
   const BASE_MAPPER_METHODS = {
     selectById: 'reads',
@@ -1245,9 +1326,9 @@ export async function indexJava({
           const parent = (cls.extendsTypes ?? []).map((type) => resolveClass(type)).find(Boolean);
           return parent ?? null;
         }
-        const fieldType = cls.fields.find((field) => field.name === receiver)?.type;
+        const inheritedField = fieldInHierarchy(cls, receiver);
         const localType = (method.locals ?? []).find((local) => local.name === receiver)?.type;
-        const type = fieldType ?? localType;
+        const type = inheritedField?.type ?? localType;
         if (type) return resolveClass(type);
         if (COMMON_STATIC_RECEIVERS.has(receiver)) return null;
         return resolveClass(receiver);
