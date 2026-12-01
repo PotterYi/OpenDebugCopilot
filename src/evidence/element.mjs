@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { walkSourceFiles } from './source.mjs';
+import { traceSymbol } from '../graph/query.mjs';
 
 const FRONTEND_EXTS = new Set(['.vue', '.tsx', '.jsx', '.ts', '.js', '.html']);
 const GENERIC_CLASSES = new Set([
@@ -223,6 +224,110 @@ async function backendCandidatesForApis(apis, backendSourceRoot) {
     .map(({ score: _score, ...candidate }) => candidate);
 }
 
+function normalizeGraphFile(value) {
+  return String(value ?? '').split(String.fromCharCode(92)).join('/').replace(/^\/+/, '');
+}
+
+function graphFileMatches(graphFile, candidateFiles) {
+  const target = normalizeGraphFile(graphFile);
+  if (!target) return false;
+  for (const file of candidateFiles) {
+    const rel = normalizeGraphFile(file);
+    if (!rel) continue;
+    if (target === rel || target.endsWith(`/${rel}`) || rel.endsWith(`/${target}`)) return true;
+  }
+  return false;
+}
+
+function functionNameOf(node) {
+  const name = String(node?.name ?? '');
+  return name.includes('#') ? name.split('#').pop().replace(/@L\d+$/, '') : name;
+}
+
+function functionSignalScore(node, element) {
+  const name = functionNameOf(node).toLowerCase();
+  let score = 0;
+  if (/(?:handle|submit|save|search|query|load|refresh|delete|remove|update|add|edit|click|change|fetch|list|page)/i.test(name)) score += 2;
+  const signals = collectSignals(element);
+  for (const term of signals.route) if (name.includes(term.toLowerCase())) score += 2;
+  for (const item of signals.texts) {
+    for (const word of item.toLowerCase().split(/[^a-z0-9_$]+/)) {
+      if (word.length >= 3 && name.includes(word)) score += 1;
+    }
+  }
+  for (const attr of signals.attributes) {
+    for (const word of String(attr.value).toLowerCase().split(/[^a-z0-9_$]+/)) {
+      if (word.length >= 3 && name.includes(word)) score += 1;
+    }
+  }
+  return score;
+}
+
+/**
+ * Prefer the graph chain element -> component function -> API method -> endpoint.
+ * Falls back to static file scanning only when the graph has no matching
+ * component functions.
+ */
+function graphElementEvidence(element, componentFiles, graph) {
+  const functions = (graph?.nodes ?? []).filter((node) => node.kind === 'function'
+    && graphFileMatches(node.file, componentFiles));
+  const componentFunctions = functions
+    .map((node) => ({ node, score: functionSignalScore(node, element) }))
+    .sort((a, b) => b.score - a.score || a.node.line - b.node.line)
+    .slice(0, 12);
+  const apis = [];
+  const backendCandidates = [];
+  const seenEndpoints = new Set();
+  for (const entry of componentFunctions) {
+    const node = entry.node;
+    const traced = traceSymbol(graph, { file: node.file, symbol: functionNameOf(node) });
+    const item = traced.items?.find((candidate) => candidate.node?.id === node.id);
+    if (!item) continue;
+    let apiMethod = null;
+    let apiCall = null;
+    let endpoint = null;
+    let handler = null;
+    for (const step of item.forward ?? []) {
+      if (!apiCall && step.node.kind === 'api-call') apiCall = step.node;
+      if (!endpoint && step.node.kind === 'endpoint') endpoint = step.node;
+      if (endpoint && !handler && step.node.kind === 'method' && step.edge?.kind === 'handled-by') handler = step.node;
+      if (step.node.kind === 'function' && step.node.id !== node.id) apiMethod = step.node;
+    }
+    if (!endpoint) continue;
+    if (seenEndpoints.has(endpoint.id)) continue;
+    seenEndpoints.add(endpoint.id);
+    apis.push({
+      url: endpoint.meta?.path ?? endpoint.name,
+      method: String(endpoint.meta?.http ?? 'GET').toUpperCase(),
+      apiFile: apiMethod?.file ?? apiCall?.file ?? null,
+      imported: `${functionNameOf(node)} → ${apiMethod ? functionNameOf(apiMethod) : (apiCall?.name ?? 'API')}`,
+      componentFunction: { name: functionNameOf(node), file: node.file, line: node.line },
+      apiMethod: apiMethod ? { name: functionNameOf(apiMethod), file: apiMethod.file, line: apiMethod.line } : null,
+      confidence: 'high',
+      reason: 'graph-chain',
+    });
+    if (handler) {
+      backendCandidates.push({
+        file: handler.file,
+        line: handler.line,
+        matches: [endpoint.meta?.path ?? endpoint.name],
+        handler: functionNameOf(handler),
+      });
+    }
+    if (apis.length >= 8) break;
+  }
+  return {
+    apis,
+    backendCandidates: backendCandidates.slice(0, 8),
+    componentFunctions: componentFunctions.map((entry) => ({
+      name: functionNameOf(entry.node),
+      file: entry.node.file,
+      line: entry.node.line,
+      score: entry.score,
+    })),
+  };
+}
+
 /**
  * Enrich an element snapshot with fallback component candidates and a
  * deterministic frontend → API → backend candidate chain.
@@ -232,6 +337,7 @@ export async function collectElementEvidence({
   frontendSourceRoot = null,
   frontendProjectRoot = null,
   backendSourceRoot = null,
+  graph = null,
 } = {}) {
   const searchRoot = frontendProjectRoot ?? frontendSourceRoot;
   let componentCandidates = [];
@@ -243,13 +349,16 @@ export async function collectElementEvidence({
     const bases = [searchRoot, frontendSourceRoot].filter(Boolean);
     if (path.isAbsolute(frameworkFile)) bases.push(path.dirname(frameworkFile));
     if (bases.length === 0) bases.push(process.cwd());
+    const frameworkText = String(frameworkFile);
+    const strippedFramework = frameworkText.replace(/^[\\/]+/, '');
     for (const base of bases) {
-      const candidates = path.isAbsolute(frameworkFile)
-        ? [frameworkFile]
-        : [
-            path.resolve(base, String(frameworkFile)),
-            path.resolve(base, String(frameworkFile).replace(/^\/+/, '')),
-          ];
+      const candidates = [];
+      const pushCandidate = (value) => {
+        if (value && !candidates.includes(value)) candidates.push(value);
+      };
+      if (path.isAbsolute(frameworkText)) pushCandidate(frameworkText);
+      pushCandidate(path.resolve(base, frameworkText));
+      pushCandidate(path.resolve(base, strippedFramework));
       let found = false;
       for (const target of candidates) {
         const text = await readText(target);
@@ -293,16 +402,25 @@ export async function collectElementEvidence({
   }
 
   const apiRoot = searchRoot ?? (componentFile ? path.dirname(componentFile) : null);
-  const apis = componentText && componentFile && apiRoot
-    ? await extractApiCalls(componentText, componentFile, apiRoot, frontendSourceRoot)
-    : [];
-  const backendCandidates = await backendCandidatesForApis(apis, backendSourceRoot);
+  const componentFiles = componentCandidates.map((candidate) => candidate.file);
+  const graphEvidence = graph
+    ? graphElementEvidence(element, componentFiles, graph)
+    : { apis: [], backendCandidates: [], componentFunctions: [] };
+  let apis = graphEvidence.apis;
+  let backendCandidates = graphEvidence.backendCandidates;
+  if (apis.length === 0 && componentText && componentFile && apiRoot) {
+    // Graph unavailable or no component function matched: keep the old
+    // component-local API scan as a deterministic fallback.
+    apis = await extractApiCalls(componentText, componentFile, apiRoot, frontendSourceRoot);
+    backendCandidates = await backendCandidatesForApis(apis, backendSourceRoot);
+  }
 
   return {
     element: {
       ...element,
       source,
       componentCandidates,
+      componentFunctions: graphEvidence.componentFunctions,
       apiCandidates: apis,
       backendCandidates,
     },

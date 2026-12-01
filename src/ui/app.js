@@ -2603,6 +2603,7 @@ function renderRunBody(container, result, agent, view, { readOnly = false, showH
       ['组件文件', element.framework?.componentFile
         ?? element.componentCandidates?.[0]?.file
         ?? '未解析'],
+      ['组件函数', (element.componentFunctions ?? []).map((fn) => `${fn.name} (${fn.file}:${fn.line})`).join('、') || '—'],
       ['尺寸', element.rect ? `${element.rect.width} × ${element.rect.height}` : '—'],
       ['display', element.styles?.display ?? '—'],
       ['color', element.styles?.color ?? '—'],

@@ -196,14 +196,14 @@ function extractApiCalls(text) {
   };
 
   // axios.get('/x'), request.post(`/x`), http.delete('/x')
-  const methodCall = /\b(?:axios|request|http|service|api)\s*\.\s*(get|post|put|delete|patch|head|options)\s*\(\s*(['"`])([^'"`]+)\2/gi;
+  const methodCall = /\b(?:axios|request|http|service|api)\s*\.\s*(get|post|put|delete|patch|head|options|request)\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*\(\s*(['\"`])([^'\"`]+)\2/gi;
   let match;
   while ((match = methodCall.exec(text)) !== null) {
     push(match[1], match[3], match.index, 'method-call');
   }
 
   // axios({ url: '/x', method: 'post' }) / request({ url, method })
-  const objectCall = /\b(?:axios|request|http|service|api)\s*\(\s*\{([\s\S]{0,800}?)\}\s*\)/gi;
+  const objectCall = /\b(?:axios|request|http|service|api)(?:\s*\.\s*(?:request|get|post|put|delete|patch|head|options))?\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*\(\s*\{([\s\S]{0,800}?)\}\s*\)/gi;
   while ((match = objectCall.exec(text)) !== null) {
     const body = match[1];
     const urlMatch = /\burl\s*:\s*(['"`])([^'"`]+)\1/i.exec(body);
@@ -280,9 +280,56 @@ function splitTopLevelArgsWeb(text) {
   return out;
 }
 
+function extractClassRanges(clean, structural) {
+  const ranges = [];
+  const re = /\bclass\s+([A-Za-z_$][\w$]*)(?:\s+extends\s+[^{]+)?\s*\{/g;
+  let match;
+  while ((match = re.exec(clean)) !== null) {
+    const open = match.index + match[0].length - 1;
+    const close = findBrace(structural, open);
+    if (close === -1) continue;
+    ranges.push({ name: match[1], open, close });
+  }
+  return ranges;
+}
+
+function classOwnerAt(ranges, index) {
+  let best = null;
+  for (const range of ranges) {
+    if (index > range.open && index < range.close && (!best || range.close - range.open < best.close - best.open)) {
+      best = range;
+    }
+  }
+  return best?.name ?? null;
+}
+
+function extractClassFields(clean, classRanges) {
+  const fieldsByClass = new Map();
+  for (const range of classRanges) {
+    const fields = new Map();
+    const body = clean.slice(range.open + 1, range.close);
+    const fieldRe = /(?:^|[;{\n])\s*(?:(?:private|public|protected|readonly|static|declare)\s+)*([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_$][\w$.<>\[\]| ]*)?\s*=\s*new\s+([A-Za-z_$][\w$.]*)\s*\(/g;
+    let match;
+    while ((match = fieldRe.exec(body)) !== null) fields.set(match[1], match[2].split('.').pop());
+    const ctorRe = /\bthis\.([A-Za-z_$][\w$]*)\s*=\s*new\s+([A-Za-z_$][\w$.]*)\s*\(/g;
+    while ((match = ctorRe.exec(body)) !== null) fields.set(match[1], match[2].split('.').pop());
+    fieldsByClass.set(range.name, fields);
+  }
+  return fieldsByClass;
+}
+
+function extractFileInstances(clean) {
+  const instances = new Map();
+  const re = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+([A-Za-z_$][\w$.]*)\s*\(/g;
+  let match;
+  while ((match = re.exec(clean)) !== null) instances.set(match[1], match[2].split('.').pop());
+  return instances;
+}
+
 function extractFunctions(clean, structural, relative) {
   const starts = lineStarts(clean);
   const found = new Map();
+  const classRanges = extractClassRanges(clean, structural);
   const add = (item) => {
     const key = item.open != null ? `o:${item.open}` : `e:${item.bodyStart}`;
     if (found.has(key)) {
@@ -309,6 +356,7 @@ function extractFunctions(clean, structural, relative) {
       exportName: exportName ?? (exported ? name : null),
       defaultExport: exportName === 'default',
       kind,
+      ownerClass: classOwnerAt(classRanges, open),
       file: relative,
     });
   };
@@ -358,11 +406,12 @@ function extractFunctions(clean, structural, relative) {
       exportName: match[1] ? match[2] : null,
       defaultExport: false,
       kind: 'arrow-expression',
+      ownerClass: classOwnerAt(classRanges, bodyStart),
       file: relative,
     });
   }
 
-  return [...found.values()].sort((a, b) => a.line - b.line);
+  return { functions: [...found.values()].sort((a, b) => a.line - b.line), classRanges };
 }
 
 function extractImportBindings(clean) {
@@ -416,6 +465,20 @@ function extractFunctionCalls(body, starts, bodyStart) {
   while ((match = thisCalls.exec(body)) !== null) {
     out.push({ kind: 'this', name: match[1], index: bodyStart + match.index, line: lineAt(starts, bodyStart + match.index) });
   }
+  const thisChainTwo = /(?:^|[^.\w$])this\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  while ((match = thisChainTwo.exec(body)) !== null) {
+    out.push({ kind: 'chain-this2', field: match[1], member: match[2], name: match[3], index: bodyStart + match.index, line: lineAt(starts, bodyStart + match.index) });
+  }
+  const thisChainOne = /(?:^|[^.\w$])this\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  while ((match = thisChainOne.exec(body)) !== null) {
+    out.push({ kind: 'chain-this1', field: match[1], name: match[2], index: bodyStart + match.index, line: lineAt(starts, bodyStart + match.index) });
+  }
+  const chained = /(?:^|[^.\w$])([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  while ((match = chained.exec(body)) !== null) {
+    if (match[1] === 'this') continue;
+    const at = bodyStart + match.index + match[0].indexOf(match[1]);
+    out.push({ kind: 'chain', root: match[1], member: match[2], name: match[3], index: at, line: lineAt(starts, at) });
+  }
   const namespaceCalls = /\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   while ((match = namespaceCalls.exec(body)) !== null) {
     if (match[1] === 'this') continue;
@@ -431,7 +494,7 @@ function extractFunctionCalls(body, starts, bodyStart) {
   }
   const seen = new Set();
   return out.filter((item) => {
-    const key = `${item.kind}|${item.object ?? ''}|${item.name}|${item.line}`;
+    const key = `${item.kind}|${item.object ?? ''}|${item.root ?? ''}|${item.field ?? ''}|${item.member ?? ''}|${item.name}|${item.line}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -554,7 +617,9 @@ export async function indexWeb({
     const structural = maskJsComments(text, { maskStrings: true });
     const starts = lineStarts(text);
 
-    const functions = extractFunctions(clean, structural, relative);
+    const { functions, classRanges } = extractFunctions(clean, structural, relative);
+    const classFields = extractClassFields(clean, classRanges);
+    const instances = extractFileInstances(clean);
     for (const fn of functions) {
       const nodeId = webFunctionNodeId(relative, fn.name, fn.line);
       fn.nodeId = nodeId;
@@ -572,6 +637,7 @@ export async function indexWeb({
           defaultExport: Boolean(fn.defaultExport),
           exportName: fn.exportName ?? null,
           fnKind: fn.kind,
+          ownerClass: fn.ownerClass ?? null,
           startLine: fn.line,
           endLine: lineAt(starts, fn.bodyEnd),
         },
@@ -663,7 +729,7 @@ export async function indexWeb({
         });
       }
     }
-    fileData.push({ relative, functions, imports, starts });
+    fileData.push({ relative, functions, imports, starts, classFields, instances });
   }
 
   // Resolve imported/local function calls after every file has its function nodes.
@@ -675,6 +741,21 @@ export async function indexWeb({
       if (fn.defaultExport) byName.set('default', fn);
     }
     functionsByFile.set(data.relative, byName);
+  }
+  const functionsByClass = new Map();
+  const classFieldsByClass = new Map();
+  const instancesByFile = new Map();
+  for (const data of fileData) {
+    instancesByFile.set(data.relative, data.instances ?? new Map());
+    for (const [className, fields] of data.classFields ?? []) {
+      classFieldsByClass.set(className, new Map([...(classFieldsByClass.get(className) ?? []), ...fields]));
+    }
+    for (const fn of data.functions) {
+      if (!fn.ownerClass) continue;
+      const byName = functionsByClass.get(fn.ownerClass) ?? new Map();
+      if (!byName.has(fn.name)) byName.set(fn.name, fn);
+      functionsByClass.set(fn.ownerClass, byName);
+    }
   }
   const edgeSeen = new Set(edges.map((edge) => `${edge.from}|${edge.to}|${edge.kind}|${edge.line ?? ''}`));
 
@@ -716,6 +797,27 @@ export async function indexWeb({
           } else {
             target = localByName.get(call.name) ?? null;
           }
+        } else if (call.kind === 'chain' || call.kind === 'chain-this1' || call.kind === 'chain-this2') {
+          const ownerClass = fn.ownerClass ?? null;
+          const ownerFields = ownerClass ? classFieldsByClass.get(ownerClass) : null;
+          const rootField = call.kind === 'chain' ? call.root : call.field;
+          const importedRoot = call.kind === 'chain' ? importMap.get(rootField) : null;
+          const importedInstances = importedRoot ? instancesByFile.get(importedRoot.targetFile) : null;
+          const rootType = (ownerFields ? ownerFields.get(rootField) : null)
+            ?? (call.kind === 'chain' ? data.instances?.get(rootField) : null)
+            ?? (importedInstances
+              ? importedInstances.get(importedRoot?.imported === 'default' ? rootField : importedRoot?.imported)
+              : null);
+          if (!rootType) continue;
+          let targetType = rootType;
+          if (call.kind === 'chain' || call.kind === 'chain-this2') {
+            const memberFields = classFieldsByClass.get(rootType);
+            targetType = memberFields?.get(call.member) ?? null;
+          }
+          if (!targetType) continue;
+          target = functionsByClass.get(targetType)?.get(call.name) ?? null;
+          reason = 'member-chain';
+          confidence = target ? 'high' : 'medium';
         } else if (call.kind === 'namespace') {
           const imported = importMap.get(call.object);
           if (!imported || imported.imported !== '*') continue;

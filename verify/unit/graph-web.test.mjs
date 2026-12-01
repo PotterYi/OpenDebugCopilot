@@ -168,3 +168,56 @@ export default {
   const endpoints = findEndpoints(graph, { method: 'GET', path: '/system/user/list' });
   assert.ok(endpoints.items[0].frontendCallers.some((caller) => (caller.viaFunctions ?? []).some((fn) => fn.id === listUser.id)));
 });
+
+test('indexes generic http.request wrappers and two-level API member calls', async (t) => {
+  const backend = path.join(TMP, 'member-backend');
+  const frontend = path.join(TMP, 'member-frontend');
+  await mkdir(backend, { recursive: true });
+  await mkdir(frontend, { recursive: true });
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'src/main/java/com/demo/UserController.java', `package com.demo;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/system/user")
+public class UserController {
+    @GetMapping("/list") public Object list() { return null; }
+}
+`);
+  await write(frontend, 'src/api/index.ts', `import http from '@/utils/http'
+class UserApi {
+  listUser(query: any) {
+    return http.request<PageResult>({ url: '/system/user/list', method: 'get', params: query })
+  }
+}
+class Api {
+  user = new UserApi()
+}
+export const api = new Api()
+`);
+  await write(frontend, 'src/views/UserList.vue', `<template><div /></template>
+<script>
+import { api } from '@/api'
+export default {
+  methods: {
+    load() { return api.user.listUser({}) }
+  }
+}
+</script>
+`);
+  const java = await indexJava({ backendRoot: backend });
+  const web = await indexWeb({ frontendRoot: frontend, backendGraph: { nodes: java.nodes, edges: java.edges } });
+  assert.ok(web.stats.apiCalls >= 1, JSON.stringify(web.stats));
+  const graph = assembleGraph([...java.nodes, ...web.nodes], [...java.edges, ...web.edges], {
+    roots: { backendRoot: backend, frontendRoot: frontend },
+  });
+  const load = graph.nodes.find((node) => node.kind === 'function' && node.name.endsWith('UserList.vue#load'));
+  const listUser = graph.nodes.find((node) => node.kind === 'function' && node.name.endsWith('index.ts#listUser'));
+  assert.ok(load && listUser, JSON.stringify(graph.nodes.filter((node) => node.kind === 'function').map((node) => node.name)));
+  assert.ok(graph.edges.some((edge) => edge.from === load.id && edge.to === listUser.id && edge.reason === 'member-chain'));
+  assert.ok(graph.edges.some((edge) => edge.from === listUser.id && edge.to.startsWith('api-call:') && edge.reason === 'contains-request'));
+  const endpoints = findEndpoints(graph, { method: 'GET', path: '/system/user/list' });
+  assert.equal(endpoints.count, 1);
+  const traced = traceSymbol(graph, { symbol: 'load' });
+  const item = traced.items.find((entry) => entry.node.id === load.id);
+  assert.ok(item?.forward.some((step) => step.node.kind === 'endpoint'));
+});

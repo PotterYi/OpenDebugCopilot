@@ -160,6 +160,7 @@ function endpointShape(index, node) {
   const outgoing = index.outgoing.get(node.id) ?? [];
   const handlerEdge = outgoing.find((edge) => edge.kind === 'handled-by');
   const handler = handlerEdge ? index.nodesById.get(handlerEdge.to) : null;
+  const chain = handler ? forwardChain(index, handler.id) : [];
   const callers = incoming
     .filter((edge) => edge.kind === 'http-calls')
     .map((edge) => {
@@ -197,13 +198,15 @@ function endpointShape(index, node) {
     file: node.file ?? null,
     line: node.line ?? null,
     frontendCallers: callers,
-    chain: handler ? forwardChain(index, handler.id, { maxDepth: 6, maxNodes: 16 }) : [],
+    chain,
+    chainTruncated: Boolean(chain.truncated),
   };
 }
 
 function entryShape(index, node) {
   const handlerEdge = (index.outgoing.get(node.id) ?? []).find((edge) => edge.kind === 'handled-by');
   const handler = handlerEdge ? index.nodesById.get(handlerEdge.to) : null;
+  const chain = handler ? forwardChain(index, handler.id) : [];
   return {
     id: node.id,
     protocol: node.meta?.protocol ?? 'rpc',
@@ -222,7 +225,8 @@ function entryShape(index, node) {
     file: node.file ?? null,
     line: node.line ?? null,
     frontendCallers: [],
-    chain: handler ? forwardChain(index, handler.id, { maxDepth: 6, maxNodes: 16 }) : [],
+    chain,
+    chainTruncated: Boolean(chain.truncated),
   };
 }
 
@@ -297,14 +301,20 @@ export function findEntries(graph, { protocol = null, target = null, path: rawPa
   };
 }
 
-function forwardChain(index, startId, { maxDepth = 5, maxNodes = 15 } = {}) {
+function forwardChain(index, startId, { maxDepth = 8, maxNodes = 32 } = {}) {
   const out = [];
   const seen = new Set([startId]);
   let frontier = [{ id: startId, depth: 0 }];
+  let truncated = false;
   while (frontier.length > 0 && out.length < maxNodes) {
     const next = [];
     for (const item of frontier) {
-      if (item.depth >= maxDepth) continue;
+      if (item.depth >= maxDepth) {
+        const hasUnseen = (index.outgoing.get(item.id) ?? []).some((edge) => CHAIN_EDGE_KINDS.has(edge.kind)
+          && !seen.has(edge.to) && !isNoiseNode(index.nodesById.get(edge.to)));
+        if (hasUnseen) truncated = true;
+        continue;
+      }
       const ordered = [...(index.outgoing.get(item.id) ?? [])]
         .filter((edge) => CHAIN_EDGE_KINDS.has(edge.kind))
         .sort((a, b) => nodePriority(index.nodesById.get(b.to)) - nodePriority(index.nodesById.get(a.to)));
@@ -319,12 +329,16 @@ function forwardChain(index, startId, { maxDepth = 5, maxNodes = 15 } = {}) {
           depth: item.depth + 1,
         });
         next.push({ id: edge.to, depth: item.depth + 1 });
-        if (out.length >= maxNodes) break;
+        if (out.length >= maxNodes) {
+          truncated = true;
+          break;
+        }
       }
       if (out.length >= maxNodes) break;
     }
     frontier = next;
   }
+  Object.defineProperty(out, 'truncated', { value: truncated, enumerable: false });
   return out;
 }
 
@@ -507,7 +521,7 @@ function stackFrameResult(index, frame, { maxChain = 8 } = {}) {
   const match = resolveMethodByFrame(index, frame);
   if (!match.matched) return { ...frame, matched: false, reason: match.reason, ...(match.candidates ? { candidates: match.candidates } : {}) };
   const node = match.node;
-  const forward = forwardChain(index, node.id, { maxDepth: 6, maxNodes: 20 });
+  const forward = forwardChain(index, node.id);
   const callers = backwardRefs(index, node.id, { maxDepth: 3, maxNodes: 10 });
   const endpoints = (index.incoming.get(node.id) ?? [])
     .filter((edge) => edge.kind === 'handled-by')
@@ -527,6 +541,7 @@ function stackFrameResult(index, frame, { maxChain = 8 } = {}) {
     endpoints,
     callers: callers.map((item) => ({ node: item.node, edge: item.edge })),
     forward: forward.slice(0, maxChain),
+    forwardTruncated: Boolean(forward.truncated) || forward.length > maxChain,
     tables,
   };
 }
@@ -556,7 +571,7 @@ export function traceSymbol(graph, { file = null, symbol = null, className = nul
   }
   const capped = candidates.slice(0, Math.max(1, Math.min(Number(limit) || 8, 20)));
   const items = capped.map((node) => {
-    const forward = forwardChain(index, node.id, { maxDepth: 6, maxNodes: 24 });
+    const forward = forwardChain(index, node.id);
     const callers = backwardRefs(index, node.id, { maxDepth: 3, maxNodes: 12 });
     const endpoints = (index.incoming.get(node.id) ?? [])
       .filter((edge) => edge.kind === 'handled-by')
@@ -573,6 +588,7 @@ export function traceSymbol(graph, { file = null, symbol = null, className = nul
       endpoints,
       callers: callers.map((item) => ({ node: item.node, edge: item.edge })),
       forward,
+      forwardTruncated: Boolean(forward.truncated),
       tables,
     };
   });

@@ -26,6 +26,8 @@
 
 10. **方案变更同样确认**：开发过程中如发现需要偏离已确认方案（换技术路线、扩大改动范围），先停下来说明原因并重新确认。
 13. **自动提交**：代码或文档改动完成并通过相关验证后，直接创建本地 commit，无需等待用户提示提交；提交信息要说明改动目的。仅当用户明确要求时才 push 到远端或生成 bundle。
+14. **主仓库唯一**：所有功能更新、代码修复和“要新 git 代码”都只在 `G:\develop\project\OpenDebugCopilot` 处理；`G:\develop\project\DebugCopilot` 已是历史仓库，仅作参考，不得在其中继续开发或取代码。
+15. **提交与增量 bundle**：每次改动通过验证后必须立即本地 commit，不能把未提交改动留给用户；用户要 bundle 时，先在 OpenDebugCopilot 确认上次 bundle 基线（当前为 `f98458a`），执行 `git bundle create dc.bundle f98458a..HEAD`，并确认 `git bundle verify` 通过后再发送。bundle 只包含已提交内容，若工作区仍有未提交改动，先 commit 再打。
 
 ## 四、文档地图
 

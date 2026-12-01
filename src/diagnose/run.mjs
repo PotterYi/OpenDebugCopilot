@@ -664,6 +664,7 @@ async function diagnoseWithFired({
         frontendSourceRoot: frontendFixRoot ?? scenario.frontendSourceRoot,
         frontendProjectRoot: scenario.frontendProjectRoot ?? null,
         backendSourceRoot: paths.sourceRoot,
+        graph: graphBundle?.available ? graphBundle.graph : null,
       })).element
     : null;
 

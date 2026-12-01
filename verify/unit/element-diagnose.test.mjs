@@ -26,6 +26,7 @@ test('diagnoses a page element with component evidence and element gates', async
     '',
     '<script setup>',
     'import { listUser } from "@/api/system/user";',
+    'function load() { return listUser({}) }',
     '</script>',
   ].join('\n'), 'utf8');
   await mkdir(path.join(frontendProjectRoot, 'src/api/system'), { recursive: true });
@@ -102,6 +103,7 @@ test('diagnoses a page element with component evidence and element gates', async
     runsDir: path.join(TMP, 'runs'),
     question: '用户列表显示不完整',
     agent,
+    graphsDir: path.join(TMP, 'graphs'),
     databases: [],
     preflight: { ok: true, checks: [], databases: [] },
   });
@@ -115,6 +117,9 @@ test('diagnoses a page element with component evidence and element gates', async
   assert.equal(result.element.screenshotDataUrl, undefined);
   assert.equal(result.element.apiCandidates[0].url, '/system/user/list');
   assert.equal(result.element.apiCandidates[0].method, 'GET');
+  assert.equal(result.element.apiCandidates[0].reason, 'graph-chain');
+  assert.ok(result.element.componentFunctions.some((fn) => fn.name === 'load'));
+  assert.equal(result.element.apiCandidates[0].componentFunction?.name, 'load');
   assert.ok(result.element.backendCandidates.some((candidate) => (
     candidate.file.includes('SysUserController.java')
   )));
