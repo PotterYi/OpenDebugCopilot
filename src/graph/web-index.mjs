@@ -7,6 +7,13 @@ import {
   normalizeRoutePath,
   webFunctionNodeId,
 } from './schema.mjs';
+import {
+  collectReceiverBindings,
+  makeFactoryBinding,
+  selectMethodCandidates,
+  unresolvedReceiver,
+} from './frontend-receivers.mjs';
+import { analyzeFileRules, transparentWrappersForFile } from './frontend-rules/index.mjs';
 
 const WEB_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue']);
 const IGNORED_DIRS = new Set([
@@ -320,7 +327,7 @@ function extractClassFields(clean, classRanges) {
 
 function extractFileInstances(clean) {
   const instances = new Map();
-  const re = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+([A-Za-z_$][\w$.]*)\s*\(/g;
+  const re = /\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=\n]+)?=\s*new\s+([A-Za-z_$][\w$.]*)\s*\(/g;
   let match;
   while ((match = re.exec(clean)) !== null) instances.set(match[1], match[2].split('.').pop());
   return instances;
@@ -341,9 +348,18 @@ function extractFunctions(clean, structural, relative) {
     }
     if (item.name && !JS_CONTROL.has(item.name)) found.set(key, item);
   };
-  const addBlock = (name, paramsText, open, exported, exportName, kind, matchIndex) => {
+  const normalizeReturnType = (value) => {
+    const text = String(value ?? '').trim().replace(/^:\s*/, '').trim();
+    return text || null;
+  };
+  const inferReturnNewType = (body) => {
+    const hit = /(?:return|=>)\s+new\s+([A-Za-z_$][\w$.]*)\s*\(/.exec(String(body ?? ''));
+    return hit ? hit[1] : null;
+  };
+  const addBlock = (name, paramsText, open, exported, exportName, kind, matchIndex, returnType = null) => {
     const close = findBrace(structural, open);
     if (close === -1) return;
+    const body = clean.slice(open + 1, close);
     add({
       name,
       params: splitTopLevelArgsWeb(paramsText),
@@ -356,43 +372,45 @@ function extractFunctions(clean, structural, relative) {
       exportName: exportName ?? (exported ? name : null),
       defaultExport: exportName === 'default',
       kind,
+      returnType: normalizeReturnType(returnType),
+      returnNewType: inferReturnNewType(body),
       ownerClass: classOwnerAt(classRanges, open),
       file: relative,
     });
   };
 
   let match;
-  const declarations = /\b(export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/g;
+  const declarations = /\b(export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*(?:<[^>{}]*>)?\s*\(([^)]*)\)\s*(?::\s*([^;{=\n]+))?\s*\{/g;
   while ((match = declarations.exec(clean)) !== null) {
     const open = match.index + match[0].length - 1;
     const isDefault = /\bexport\s+default\b/.test(match[0]);
-    addBlock(match[2], match[3], open, Boolean(match[1]), isDefault ? 'default' : (match[1] ? match[2] : null), 'declaration', match.index);
+    addBlock(match[2], match[3], open, Boolean(match[1]), isDefault ? 'default' : (match[1] ? match[2] : null), 'declaration', match.index, match[4]);
   }
 
-  const arrows = /\b(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*=>\s*\{/g;
+  const arrows = /\b(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*(?::\s*([^;{=\n]+?))?\s*=>\s*\{/g;
   while ((match = arrows.exec(clean)) !== null) {
     const open = match.index + match[0].length - 1;
-    addBlock(match[2], match[3] ?? match[4] ?? '', open, Boolean(match[1]), match[1] ? match[2] : null, 'arrow', match.index);
+    addBlock(match[2], match[3] ?? match[4] ?? '', open, Boolean(match[1]), match[1] ? match[2] : null, 'arrow', match.index, match[5]);
   }
 
-  const expressions = /\b(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?function\s*\(([^)]*)\)\s*\{/g;
+  const expressions = /\b(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?function\s*\(([^)]*)\)\s*(?::\s*([^;{=\n]+))?\s*\{/g;
   while ((match = expressions.exec(clean)) !== null) {
     const open = match.index + match[0].length - 1;
-    addBlock(match[2], match[3], open, Boolean(match[1]), match[1] ? match[2] : null, 'function-expression', match.index);
+    addBlock(match[2], match[3], open, Boolean(match[1]), match[1] ? match[2] : null, 'function-expression', match.index, match[4]);
   }
 
-  const shorthand = /(?:^|[,{\n])\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/g;
+  const shorthand = /(?:^|[,{\n])\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>{}]*>)?\s*\(([^)]*)\)\s*(?::\s*([^;{=\n]+))?\s*\{/g;
   while ((match = shorthand.exec(clean)) !== null) {
     const name = match[1];
     if (JS_CONTROL.has(name)) continue;
     const open = match.index + match[0].length - 1;
-    addBlock(name, match[2], open, false, null, 'method', match.index);
+    addBlock(name, match[2], open, false, null, 'method', match.index, match[3]);
   }
 
-  const expressionArrows = /\b(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*=>\s*([^\n;]+)/g;
+  const expressionArrows = /\b(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*(?::\s*([^;=\n]+?))?\s*=>\s*([^\n;]+)/g;
   while ((match = expressionArrows.exec(clean)) !== null) {
     if (match[0].trimEnd().endsWith('{')) continue;
-    const body = match[5] ?? '';
+    const body = match[6] ?? '';
     const bodyStart = match.index + match[0].length - body.length;
     add({
       name: match[2],
@@ -406,6 +424,8 @@ function extractFunctions(clean, structural, relative) {
       exportName: match[1] ? match[2] : null,
       defaultExport: false,
       kind: 'arrow-expression',
+      returnType: normalizeReturnType(match[5]),
+      returnNewType: inferReturnNewType(body),
       ownerClass: classOwnerAt(classRanges, bodyStart),
       file: relative,
     });
@@ -458,28 +478,58 @@ function findInnermostFunction(functions, index) {
   return best;
 }
 
-function extractFunctionCalls(body, starts, bodyStart) {
+function extractFunctionCalls(body, starts, bodyStart, params = []) {
   const out = [];
   let match;
+  const propCalls = /\bprops\s*\.\s*([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(/g;
+  while ((match = propCalls.exec(body)) !== null) {
+    out.push({
+      kind: 'prop',
+      propName: match[1],
+      name: match[1],
+      index: bodyStart + match.index,
+      line: lineAt(starts, bodyStart + match.index),
+    });
+  }
+  const paramNames = new Set((params ?? []).map((raw) => String(raw ?? '')
+    .trim()
+    .replace(/^\.\.\./, '')
+    .split(/[:=]/)[0]
+    .trim()
+    .replace(/\?$/, ''))
+    .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name)));
+  for (const name of paramNames) {
+    if (name === 'props') continue;
+    const pattern = new RegExp(`\\b${escapeRe(name)}\\s*(?:\\?\\.)?\\s*\\(`, 'g');
+    while ((match = pattern.exec(body)) !== null) {
+      out.push({
+        kind: 'param',
+        paramName: name,
+        name,
+        index: bodyStart + match.index,
+        line: lineAt(starts, bodyStart + match.index),
+      });
+    }
+  }
   const thisCalls = /\bthis\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   while ((match = thisCalls.exec(body)) !== null) {
     out.push({ kind: 'this', name: match[1], index: bodyStart + match.index, line: lineAt(starts, bodyStart + match.index) });
   }
-  const thisChainTwo = /(?:^|[^.\w$])this\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  const thisChainTwo = /(?:^|[^\w$])this\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   while ((match = thisChainTwo.exec(body)) !== null) {
     out.push({ kind: 'chain-this2', field: match[1], member: match[2], name: match[3], index: bodyStart + match.index, line: lineAt(starts, bodyStart + match.index) });
   }
-  const thisChainOne = /(?:^|[^.\w$])this\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  const thisChainOne = /(?:^|[^\w$])this\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   while ((match = thisChainOne.exec(body)) !== null) {
     out.push({ kind: 'chain-this1', field: match[1], name: match[2], index: bodyStart + match.index, line: lineAt(starts, bodyStart + match.index) });
   }
-  const chained = /(?:^|[^.\w$])([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  const chained = /(?:^|[^\w$])([A-Za-z_$][\w$]*)\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   while ((match = chained.exec(body)) !== null) {
     if (match[1] === 'this') continue;
     const at = bodyStart + match.index + match[0].indexOf(match[1]);
     out.push({ kind: 'chain', root: match[1], member: match[2], name: match[3], index: at, line: lineAt(starts, at) });
   }
-  const namespaceCalls = /\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  const namespaceCalls = /\b([A-Za-z_$][\w$]*)\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   while ((match = namespaceCalls.exec(body)) !== null) {
     if (match[1] === 'this') continue;
     out.push({ kind: 'namespace', object: match[1], name: match[2], index: bodyStart + match.index, line: lineAt(starts, bodyStart + match.index) });
@@ -548,6 +598,7 @@ export async function indexWeb({
   frontendRoot,
   backendGraph = null,
   maxFiles = 12000,
+  transparentWrappers = [],
   onProgress = null,
   shouldStop = null,
 } = {}) {
@@ -617,9 +668,33 @@ export async function indexWeb({
     const structural = maskJsComments(text, { maskStrings: true });
     const starts = lineStarts(text);
 
+    const imports = extractImportBindings(clean);
+    const importMap = new Map();
+    for (const item of imports) {
+      const resolved = resolveImport(item.spec, relative, fileSet);
+      if (!resolved) continue;
+      importMap.set(item.local, {
+        targetFile: resolved.file,
+        imported: item.imported,
+        kind: item.kind,
+        confidence: resolved.confidence,
+      });
+    }
+    const wrapperNames = transparentWrappersForFile(relative, transparentWrappers);
     const { functions, classRanges } = extractFunctions(clean, structural, relative);
+    const ruleInfo = analyzeFileRules({ text, clean, starts, file: relative, importMap });
+    functions.push(...(ruleInfo.extraFunctions ?? []));
     const classFields = extractClassFields(clean, classRanges);
     const instances = extractFileInstances(clean);
+    const receiverInfo = collectReceiverBindings({
+      clean,
+      starts,
+      lineAt,
+      file: relative,
+      wrapperNames,
+      classFields,
+      extraBindings: ruleInfo.refBindings,
+    });
     for (const fn of functions) {
       const nodeId = webFunctionNodeId(relative, fn.name, fn.line);
       fn.nodeId = nodeId;
@@ -652,11 +727,10 @@ export async function indexWeb({
         line: fn.line,
       });
       const body = clean.slice(fn.bodyStart, fn.bodyEnd);
-      fn.calls = extractFunctionCalls(body, starts, fn.bodyStart)
+      fn.calls = extractFunctionCalls(body, starts, fn.bodyStart, fn.params)
         .filter((call) => findInnermostFunction(functions, call.index) === fn);
     }
 
-    const imports = extractImportBindings(clean);
     for (const item of extractImports(clean)) {
       const resolved = resolveImport(item.spec, relative, fileSet);
       if (!resolved) continue;
@@ -729,7 +803,19 @@ export async function indexWeb({
         });
       }
     }
-    fileData.push({ relative, functions, imports, starts, classFields, instances });
+    fileData.push({
+      relative,
+      functions,
+      imports,
+      importMap,
+      starts,
+      classFields,
+      classNames: classRanges.map((range) => range.name),
+      instances,
+      receiverBindings: receiverInfo.bindings,
+      propBindings: ruleInfo.propBindings ?? [],
+      exposed: ruleInfo.exposed ?? new Set(),
+    });
   }
 
   // Resolve imported/local function calls after every file has its function nodes.
@@ -742,6 +828,60 @@ export async function indexWeb({
     }
     functionsByFile.set(data.relative, byName);
   }
+  const allFunctionsByFile = new Map();
+  const factoriesByFile = new Map();
+  const propCallbackMap = new Map();
+  const exposedByFile = new Map();
+  for (const data of fileData) {
+    allFunctionsByFile.set(data.relative, data.functions);
+    exposedByFile.set(data.relative, data.exposed ?? new Set());
+    const factories = new Map();
+    for (const fn of data.functions) {
+      const typeName = fn.returnNewType ?? (fn.returnType ? fn.returnType.split(/[<>\s|]/)[0] : null);
+      if (!typeName) continue;
+      if (!factories.has(fn.name)) {
+        factories.set(fn.name, {
+          name: fn.name,
+          typeName,
+          file: data.relative,
+          line: fn.line,
+          confidence: 'medium',
+          via: 'factory-return',
+        });
+      }
+    }
+    factoriesByFile.set(data.relative, factories);
+    for (const binding of data.propBindings ?? []) {
+      const key = `${binding.childFile}|${binding.propName}`;
+      if (!propCallbackMap.has(key)) propCallbackMap.set(key, []);
+      propCallbackMap.get(key).push(binding);
+    }
+  }
+  const unresolvedReceivers = [];
+  const functionsForType = (file, methodName) => (allFunctionsByFile.get(file) ?? [])
+    .filter((fn) => fn.name === methodName);
+  const typeTargetFor = (typeName, fromFile, importMap) => {
+    const text = String(typeName ?? '').trim();
+    if (!text) return null;
+    const simple = text.split('.').pop();
+    const base = text.split('.')[0];
+    const imported = importMap?.get(base) ?? importMap?.get(simple);
+    if (imported) return { file: imported.targetFile, className: simple, via: 'import' };
+    const source = fileData.find((item) => item.relative === fromFile);
+    if (source?.classNames?.includes(simple)) return { file: fromFile, className: simple, via: 'local-class' };
+    if (functionsByFile.get(fromFile)?.has(simple)) return { file: fromFile, className: null, via: 'local-export' };
+    return null;
+  };
+  const resolveFactory = (name, fromFile, importMap) => {
+    const local = factoriesByFile.get(fromFile)?.get(name);
+    if (local) return local;
+    const imported = importMap?.get(name);
+    if (imported) {
+      const remote = factoriesByFile.get(imported.targetFile)?.get(imported.imported === 'default' ? name : imported.imported);
+      if (remote) return remote;
+    }
+    return null;
+  };
   const functionsByClass = new Map();
   const classFieldsByClass = new Map();
   const instancesByFile = new Map();
@@ -758,6 +898,87 @@ export async function indexWeb({
     }
   }
   const edgeSeen = new Set(edges.map((edge) => `${edge.from}|${edge.to}|${edge.kind}|${edge.line ?? ''}`));
+
+  const resolveReceiverCall = (call, fn, data) => {
+    let receiverName = null;
+    let members = [];
+    if (call.kind === 'chain') {
+      receiverName = call.root;
+      members = [call.member];
+    } else if (call.kind === 'chain-this1') {
+      receiverName = call.field;
+    } else if (call.kind === 'chain-this2') {
+      receiverName = call.field === '$refs' ? call.member : call.field;
+      if (call.field !== '$refs') members = [call.member];
+    } else if (call.kind === 'namespace') {
+      receiverName = call.object;
+    } else {
+      return null;
+    }
+    if (receiverName === 'props') return null;
+    let binding = data.receiverBindings?.get(receiverName);
+    let bindingFile = data.relative;
+    let bindingImportMap = data.importMap;
+    if (!binding) {
+      const imported = data.importMap?.get(receiverName);
+      if (imported) {
+        const targetData = fileData.find((item) => item.relative === imported.targetFile);
+        const exportedName = imported.imported === 'default' ? receiverName : imported.imported;
+        binding = targetData?.receiverBindings?.get(exportedName);
+        if (binding) {
+          bindingFile = imported.targetFile;
+          bindingImportMap = targetData?.importMap;
+        }
+      }
+    }
+    // Only assignments/rule bindings count as receivers; a random object.method()
+    // must not create an unresolved record or a guessed edge.
+    if (!binding) return null;
+    // Ordinary object literals / scalar assignments are not receivers. Only
+    // real type sources (new / wrapper / factory / template ref) produce
+    // receiver edges or unresolved-receiver records.
+    if (binding.kind === 'unknown') return null;
+
+    let typeTarget = null;
+    let confidence = binding.confidence ?? 'medium';
+    if (binding.typeFile) {
+      typeTarget = { file: binding.typeFile, className: binding.className ?? null, via: binding.via };
+    } else if (binding.kind === 'factory') {
+      const factory = resolveFactory(binding.factory, bindingFile, bindingImportMap);
+      if (!factory) return { status: 'unresolved', reason: 'factory-no-return', receiver: receiverName };
+      const factoryData = fileData.find((item) => item.relative === factory.file);
+      typeTarget = typeTargetFor(factory.typeName, factory.file, factoryData?.importMap);
+      confidence = factory.confidence ?? 'medium';
+    } else if (binding.typeName) {
+      typeTarget = typeTargetFor(binding.typeName, bindingFile, bindingImportMap);
+    }
+    if (!typeTarget) {
+      return { status: 'unresolved', reason: 'unknown-type', receiver: receiverName };
+    }
+
+    if (members[0] === 'value') members = members.slice(1);
+    let lookupFile = typeTarget.file;
+    let lookupClass = typeTarget.className;
+    for (const member of members) {
+      const source = fileData.find((item) => item.relative === lookupFile);
+      const fieldType = lookupClass ? source?.classFields?.get(lookupClass)?.get(member) : null;
+      if (!fieldType) return { status: 'unresolved', reason: 'member-not-found', receiver: receiverName };
+      const next = typeTargetFor(fieldType, lookupFile, source?.importMap);
+      if (!next) return { status: 'unresolved', reason: 'unknown-type', receiver: receiverName };
+      lookupFile = next.file;
+      lookupClass = next.className;
+    }
+    const exposed = exposedByFile.get(lookupFile);
+    if (binding.typeFile && exposed?.size > 0 && !exposed.has(call.name)) {
+      return { status: 'unresolved', reason: 'not-exposed', receiver: receiverName };
+    }
+    const selection = selectMethodCandidates({
+      typeTarget: { file: lookupFile, className: lookupClass },
+      methodName: call.name,
+      functions: allFunctionsByFile.get(lookupFile) ?? [],
+    });
+    return { ...selection, receiver: receiverName, confidence, via: binding.via ?? typeTarget.via };
+  };
 
   for (const data of fileData) {
     const importMap = new Map();
@@ -808,32 +1029,64 @@ export async function indexWeb({
             ?? (importedInstances
               ? importedInstances.get(importedRoot?.imported === 'default' ? rootField : importedRoot?.imported)
               : null);
-          if (!rootType) continue;
-          let targetType = rootType;
-          if (call.kind === 'chain' || call.kind === 'chain-this2') {
-            const memberFields = classFieldsByClass.get(rootType);
-            targetType = memberFields?.get(call.member) ?? null;
+          if (rootType) {
+            let targetType = rootType;
+            if (call.kind === 'chain' || call.kind === 'chain-this2') {
+              const memberFields = classFieldsByClass.get(rootType);
+              targetType = memberFields?.get(call.member) ?? null;
+            }
+            if (targetType) {
+              target = functionsByClass.get(targetType)?.get(call.name) ?? null;
+              reason = 'member-chain';
+              confidence = target ? 'high' : 'medium';
+            }
           }
-          if (!targetType) continue;
-          target = functionsByClass.get(targetType)?.get(call.name) ?? null;
-          reason = 'member-chain';
-          confidence = target ? 'high' : 'medium';
         } else if (call.kind === 'namespace') {
           const imported = importMap.get(call.object);
-          if (!imported || imported.imported !== '*') continue;
-          const targetFns = functionsByFile.get(imported.targetFile);
-          target = targetFns?.get(call.name) ?? null;
-          confidence = 'medium';
-          reason = 'namespace-call';
-          if (!target) {
-            const fileNode = frontendFileNodeId(imported.targetFile);
-            const key = `${fn.nodeId}|${fileNode}|calls|${call.line}`;
-            if (!edgeSeen.has(key)) {
-              edgeSeen.add(key);
-              edges.push({ from: fn.nodeId, to: fileNode, kind: 'calls', confidence, reason, file: data.relative, line: call.line });
-              functionCalls += 1;
+          if (imported && imported.imported === '*') {
+            const targetFns = functionsByFile.get(imported.targetFile);
+            target = targetFns?.get(call.name) ?? null;
+            confidence = 'medium';
+            reason = 'namespace-call';
+            if (!target) {
+              const fileNode = frontendFileNodeId(imported.targetFile);
+              const key = `${fn.nodeId}|${fileNode}|calls|${call.line}`;
+              if (!edgeSeen.has(key)) {
+                edgeSeen.add(key);
+                edges.push({ from: fn.nodeId, to: fileNode, kind: 'calls', confidence, reason, file: data.relative, line: call.line });
+                functionCalls += 1;
+              }
+              continue;
             }
-            continue;
+          }
+        } else if (call.kind === 'prop' || call.kind === 'param') {
+          const propName = call.propName ?? call.paramName;
+          const bindings = propCallbackMap.get(`${data.relative}|${propName}`) ?? [];
+          if (bindings.length === 1) {
+            const binding = bindings[0];
+            target = functionsByFile.get(binding.parentFile)?.get(binding.callbackName) ?? null;
+            confidence = 'medium';
+            reason = 'prop-callback';
+          }
+        }
+        if (!target) {
+          const resolved = resolveReceiverCall(call, fn, data);
+          if (resolved) {
+            if (resolved.status === 'resolved') {
+              target = resolved.target;
+              confidence = resolved.confidence ?? 'medium';
+              reason = resolved.via === 'vue-template-ref' ? 'component-ref-call' : 'receiver-type';
+            } else {
+              unresolvedReceivers.push(unresolvedReceiver({
+                file: data.relative,
+                functionName: fn.name,
+                line: call.line,
+                receiver: resolved.receiver ?? null,
+                reason: resolved.reason,
+                candidates: resolved.candidates ?? null,
+              }));
+              continue;
+            }
           }
         }
         if (!target || !target.nodeId || target.nodeId === fn.nodeId) continue;
@@ -858,7 +1111,9 @@ export async function indexWeb({
       matchedCalls,
       functions: fileData.reduce((sum, data) => sum + data.functions.length, 0),
       functionCalls,
+      unresolvedReceivers: unresolvedReceivers.length,
     },
+    unresolvedReceivers,
     warnings,
   };
 }

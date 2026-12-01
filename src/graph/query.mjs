@@ -416,6 +416,7 @@ export function findEndpoints(graph, { method = null, path: rawPath = null, keyw
 
 function resolveSymbolCandidates(index, { file = null, symbol = null, className = null, method = null, line = null } = {}) {
   const candidates = [];
+  let fileMatched = false;
   const add = (node) => {
     if (node && !candidates.some((item) => item.id === node.id)) candidates.push(node);
   };
@@ -427,6 +428,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
       : [...index.nodesByFile.entries()]
         .filter(([key]) => key.endsWith(`/${normalized}`) || key.endsWith(normalized))
         .flatMap(([, nodes]) => nodes);
+    fileMatched = suffixMatches.length > 0;
     for (const node of suffixMatches) {
       if (symbol && !`${node.name} ${node.id}`.toLowerCase().includes(String(symbol).toLowerCase())) continue;
       if (method && !(node.kind === 'method' && node.name.includes(`#${method}@`))) continue;
@@ -454,7 +456,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
   if (method && !className) {
     for (const node of index.methodsByName.get(String(method)) ?? []) add(node);
   }
-  if (symbol) {
+  if (symbol && !fileMatched) {
     const needle = String(symbol).toLowerCase();
     for (const node of index.graph.nodes ?? []) {
       if (!['method', 'function', 'class', 'endpoint', 'entry', 'sql', 'api-call'].includes(node.kind)) continue;
@@ -463,6 +465,15 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
     }
   }
   return candidates;
+}
+
+function unresolvedForIndex(index, { files = null, functionName = null } = {}) {
+  const all = index.graph?.meta?.frontend?.unresolvedReceivers ?? [];
+  const needle = functionName ? String(functionName).toLowerCase() : null;
+  return all
+    .filter((item) => (!files || files.has(item.file))
+      && (!needle || String(item.function ?? '').toLowerCase().includes(needle)))
+    .slice(0, 20);
 }
 
 const FRAME_RE = /^\s*(?:at\s+)?([A-Za-z_$][\w$.]*[A-Za-z_$])(?:\.([A-Za-z_$<][\w$<>]*))\(([^():]*)(?::(\d+))?\)/;
@@ -556,12 +567,15 @@ export function traceSymbol(graph, { file = null, symbol = null, className = nul
     const frames = parseJavaStackFrames(stack);
     const maxFrames = Math.max(1, Math.min(Number(limit) || 20, 40));
     const mapped = frames.slice(0, maxFrames).map((frame) => stackFrameResult(index, frame));
+    const frameFiles = new Set(mapped.map((frame) => frame.node?.file).filter(Boolean));
+    const unresolvedReceivers = unresolvedForIndex(index, { files: frameFiles });
     return {
       found: mapped.some((frame) => frame.matched),
       query: { stack: true, frameCount: frames.length },
       count: frames.length,
       matched: mapped.filter((frame) => frame.matched).length,
       frames: mapped,
+      ...(unresolvedReceivers.length ? { unresolvedReceivers } : {}),
       ...(frames.length > maxFrames ? { truncated: true } : {}),
     };
   }
@@ -592,12 +606,18 @@ export function traceSymbol(graph, { file = null, symbol = null, className = nul
       tables,
     };
   });
+  const tracedFiles = new Set(capped.map((node) => node.file).filter(Boolean));
+  const unresolvedReceivers = unresolvedForIndex(index, {
+    files: tracedFiles.size > 0 ? tracedFiles : null,
+    functionName: file ? null : symbol,
+  });
   return {
     found: true,
     query: { file, symbol, className, method },
     count: candidates.length,
     ambiguous: candidates.length > capped.length,
     items,
+    ...(unresolvedReceivers.length ? { unresolvedReceivers } : {}),
   };
 }
 

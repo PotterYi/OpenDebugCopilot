@@ -277,21 +277,36 @@ function graphElementEvidence(element, componentFiles, graph) {
     .slice(0, 12);
   const apis = [];
   const backendCandidates = [];
+  const unresolvedReceivers = [];
+  const seenUnresolved = new Set();
   const seenEndpoints = new Set();
   for (const entry of componentFunctions) {
     const node = entry.node;
     const traced = traceSymbol(graph, { file: node.file, symbol: functionNameOf(node) });
+    for (const issue of traced.unresolvedReceivers ?? []) {
+      const key = `${issue.file}|${issue.function}|${issue.line}|${issue.receiver}|${issue.reason}`;
+      if (seenUnresolved.has(key)) continue;
+      seenUnresolved.add(key);
+      unresolvedReceivers.push(issue);
+    }
     const item = traced.items?.find((candidate) => candidate.node?.id === node.id);
     if (!item) continue;
     let apiMethod = null;
     let apiCall = null;
     let endpoint = null;
     let handler = null;
+    let lastFunction = null;
     for (const step of item.forward ?? []) {
-      if (!apiCall && step.node.kind === 'api-call') apiCall = step.node;
+      if (step.node.kind === 'function' && step.node.id !== node.id) lastFunction = step.node;
+      if (!apiCall && step.node.kind === 'api-call') {
+        apiCall = step.node;
+        // The function that directly owns the request call wins; later
+        // intermediate functions must not overwrite it.
+        const owner = (graph.nodes ?? []).find((candidate) => candidate.id === step.edge?.from);
+        apiMethod = owner?.kind === 'function' ? owner : lastFunction;
+      }
       if (!endpoint && step.node.kind === 'endpoint') endpoint = step.node;
       if (endpoint && !handler && step.node.kind === 'method' && step.edge?.kind === 'handled-by') handler = step.node;
-      if (step.node.kind === 'function' && step.node.id !== node.id) apiMethod = step.node;
     }
     if (!endpoint) continue;
     if (seenEndpoints.has(endpoint.id)) continue;
@@ -319,6 +334,7 @@ function graphElementEvidence(element, componentFiles, graph) {
   return {
     apis,
     backendCandidates: backendCandidates.slice(0, 8),
+    unresolvedReceivers: unresolvedReceivers.slice(0, 20),
     componentFunctions: componentFunctions.map((entry) => ({
       name: functionNameOf(entry.node),
       file: entry.node.file,
@@ -405,7 +421,7 @@ export async function collectElementEvidence({
   const componentFiles = componentCandidates.map((candidate) => candidate.file);
   const graphEvidence = graph
     ? graphElementEvidence(element, componentFiles, graph)
-    : { apis: [], backendCandidates: [], componentFunctions: [] };
+    : { apis: [], backendCandidates: [], componentFunctions: [], unresolvedReceivers: [] };
   let apis = graphEvidence.apis;
   let backendCandidates = graphEvidence.backendCandidates;
   if (apis.length === 0 && componentText && componentFile && apiRoot) {
@@ -423,6 +439,9 @@ export async function collectElementEvidence({
       componentFunctions: graphEvidence.componentFunctions,
       apiCandidates: apis,
       backendCandidates,
+      ...(graphEvidence.unresolvedReceivers?.length
+        ? { unresolvedReceivers: graphEvidence.unresolvedReceivers }
+        : {}),
     },
   };
 }

@@ -74,7 +74,13 @@ function progressForward(onProgress) {
  * Deterministically rebuild the graph from source. This is local-only and does
  * not call a model; it is safe to run on the first diagnosis.
  */
-export async function buildStaticGraph({ graphsDir, roots, onProgress = null, shouldStop = null } = {}) {
+export async function buildStaticGraph({
+  graphsDir,
+  roots,
+  transparentWrappers = [],
+  onProgress = null,
+  shouldStop = null,
+} = {}) {
   const normalizedRoots = normalizeGraphRoots(roots);
   if (!graphsDir) throw new Error('graphsDir is required');
   if (!normalizedRoots.backendRoot && !normalizedRoots.frontendRoot) {
@@ -102,6 +108,7 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
     frontend = await indexWeb({
       frontendRoot: normalizedRoots.frontendRoot,
       backendGraph: { nodes: backend.nodes, edges: backend.edges },
+      transparentWrappers,
       shouldStop,
       onProgress: (event) => progress({ ...event, detail: 'frontend' }),
     });
@@ -129,6 +136,10 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
         stats: {
           backend: backend.stats,
           frontend: frontend.stats,
+        },
+        frontend: {
+          unresolvedReceivers: (frontend.unresolvedReceivers ?? []).slice(0, 500),
+          transparentWrappers: Array.isArray(transparentWrappers) ? transparentWrappers.slice(0, 50) : [],
         },
         warnings: [...(backend.warnings ?? []), ...(frontend.warnings ?? [])].slice(0, 20),
       },
@@ -238,7 +249,12 @@ export async function buildStaticGraph({ graphsDir, roots, onProgress = null, sh
  * Load the current workspace graph, or build it once if missing. A build
  * failure degrades to "graph unavailable" and must never fail the diagnosis.
  */
-export async function ensureGraphForDiagnosis({ graphsDir, roots, onProgress = null } = {}) {
+export async function ensureGraphForDiagnosis({
+  graphsDir,
+  roots,
+  transparentWrappers = [],
+  onProgress = null,
+} = {}) {
   if (!graphsDir) {
     return { available: false, status: 'missing', graph: null, note: '未配置图谱缓存目录' };
   }
@@ -291,7 +307,7 @@ export async function ensureGraphForDiagnosis({ graphsDir, roots, onProgress = n
       });
     }
     if (inFlightBuilds.has(key)) return await inFlightBuilds.get(key);
-    const task = buildStaticGraph({ graphsDir, roots: normalizedRoots, onProgress })
+    const task = buildStaticGraph({ graphsDir, roots: normalizedRoots, transparentWrappers, onProgress })
       .then((bundle) => (bundle.available
         ? {
             ...bundle,

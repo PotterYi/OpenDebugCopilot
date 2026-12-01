@@ -466,6 +466,9 @@ async function diagnoseWithFired({
     graphBundle = await ensureGraphForDiagnosis({
       graphsDir,
       roots: graphRoots,
+      transparentWrappers: Array.isArray(workspace.frontendTransparentWrappers)
+        ? workspace.frontendTransparentWrappers
+        : [],
       onProgress: (event) => progress(
         'graph',
         event?.label ?? '生成代码图谱',

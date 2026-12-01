@@ -120,6 +120,7 @@ test('diagnoses a page element with component evidence and element gates', async
   assert.equal(result.element.apiCandidates[0].reason, 'graph-chain');
   assert.ok(result.element.componentFunctions.some((fn) => fn.name === 'load'));
   assert.equal(result.element.apiCandidates[0].componentFunction?.name, 'load');
+  assert.equal(result.element.apiCandidates[0].apiMethod?.name, 'listUser');
   assert.ok(result.element.backendCandidates.some((candidate) => (
     candidate.file.includes('SysUserController.java')
   )));

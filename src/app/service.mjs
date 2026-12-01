@@ -442,7 +442,14 @@ export function createService({ root = process.cwd(), configDir, runsDir, secret
 
   async function buildGraphStatic(options = {}) {
     const roots = await currentGraphRoots();
-    const bundle = await buildStaticGraph({ graphsDir, roots, shouldStop: options.shouldStop });
+    const bundle = await buildStaticGraph({
+      graphsDir,
+      roots,
+      transparentWrappers: Array.isArray(workspace.frontendTransparentWrappers)
+        ? workspace.frontendTransparentWrappers
+        : [],
+      shouldStop: options.shouldStop,
+    });
     return {
       ...describeGraph(bundle),
       key: graphKey(roots),
