@@ -932,8 +932,17 @@ export async function indexWeb({
       }
     }
     // Only assignments/rule bindings count as receivers; a random object.method()
-    // must not create an unresolved record or a guessed edge.
-    if (!binding) return null;
+    // must not create an unresolved record or a guessed edge. Ref-like syntax
+    // (`x.value?.m()` / `this.$refs.x.m()`) is the exception: if its binding is
+    // missing, report it so an unparsed framework template is explicit.
+    if (!binding) {
+      const refLike = (call.kind === 'chain' && call.member === 'value')
+        || (call.kind === 'chain-this2' && call.field === '$refs');
+      if (refLike) {
+        return { status: 'unresolved', reason: 'receiver-binding-missing', receiver: receiverName };
+      }
+      return null;
+    }
     // Ordinary object literals / scalar assignments are not receivers. Only
     // real type sources (new / wrapper / factory / template ref) produce
     // receiver edges or unresolved-receiver records.

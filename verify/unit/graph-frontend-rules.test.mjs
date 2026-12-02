@@ -297,3 +297,94 @@ import { listUser } from '@/api/user'
   const tracedInline = traceSymbol(graph, { file: 'src/views/InlineParent.vue', symbol: '__vue_prop_onLoad_' });
   assert.ok(tracedInline.items.some((item) => item.forward.some((step) => step.node.kind === 'endpoint')));
 });
+
+test('reads the root template across nested slot templates', async (t) => {
+  const { analyzeVueFile } = await import('../../src/graph/frontend-rules/vue.mjs');
+  const text = `<template>
+  <div>
+    <template #header><span>Header</span></template>
+    <CustomTable ref="tableRef" :loader="() => table.loader()" />
+  </div>
+</template>
+<script setup>
+const tableRef = ref()
+const table = new TableApi()
+</script>`;
+  const starts = [0];
+  for (let i = 0; i < text.length; i += 1) if (text[i] === '\n') starts.push(i + 1);
+  const importMap = new Map([['CustomTable', { targetFile: 'src/components/CustomTable.vue', imported: 'default', kind: 'default', confidence: 'high' }]]);
+  const info = analyzeVueFile({ text, clean: text, starts, file: 'src/views/SearchPage.vue', importMap });
+  assert.equal(info.refBindings.length, 1);
+  assert.equal(info.refBindings[0].name, 'tableRef');
+  assert.ok(info.propBindings.some((item) => item.propName === 'loader' && item.childFile === 'src/components/CustomTable.vue'));
+  assert.equal(info.extraFunctions.length, 1);
+
+  await rm(TMP, { recursive: true, force: true });
+  const backend = path.join(TMP, 'slot-backend');
+  const frontend = path.join(TMP, 'slot-frontend');
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  await write(backend, 'Controller.java', `@RestController
+@RequestMapping("/api/table")
+public class Controller { @GetMapping("/load") public Object load() { return null; } }
+`);
+  await write(frontend, 'src/utils/http.ts', 'export const http = { request: (config: any) => config };\n');
+  await write(frontend, 'src/api/table.ts', `import { http } from '../utils/http'
+export class TableApi { loader() { return http.request({ url: '/api/table/load' }) } }
+`);
+  await write(frontend, 'src/components/CustomTable.vue', `<template><div /></template>
+<script setup>
+const props = defineProps()
+function load() { return props.loader?.() }
+defineExpose({ load })
+</script>
+`);
+  await write(frontend, 'src/views/SearchPage.vue', `<template>
+  <div>
+    <template #header><span>Header</span></template>
+    <CustomTable ref="tableRef" :loader="() => table.loader()" />
+  </div>
+</template>
+<script setup>
+import CustomTable from '@/components/CustomTable.vue'
+import { TableApi } from '@/api/table'
+const table = new TableApi()
+const tableRef = ref()
+function search() { return tableRef.value?.load() }
+</script>
+`);
+  await write(frontend, 'src/views/NoBinding.vue', `<template><div /></template>
+<script setup>
+function broken() { return missingRef.value?.load() }
+</script>
+`);
+
+  const bundle = await buildStaticGraph({
+    graphsDir: path.join(TMP, 'graphs'),
+    roots: { backendRoot: backend, frontendRoot: frontend },
+  });
+  const graph = bundle.graph;
+  const fn = (suffix) => graph.nodes.find((node) => node.kind === 'function' && node.name.endsWith(suffix));
+  const search = fn('SearchPage.vue#search');
+  const childLoad = fn('CustomTable.vue#load');
+  const loader = fn('table.ts#loader');
+  const inline = graph.nodes.find((node) => node.kind === 'function'
+    && node.file === 'src/views/SearchPage.vue' && node.name.includes('__vue_prop_loader_'));
+  assert.ok(search && childLoad && loader && inline);
+  assert.ok(graph.edges.some((item) => item.from === search.id && item.to === childLoad.id
+    && item.reason === 'component-ref-call'));
+  assert.ok(graph.edges.some((item) => item.from === childLoad.id && item.to === inline.id
+    && item.reason === 'prop-callback'));
+  assert.ok(graph.edges.some((item) => item.from === inline.id && item.to === loader.id
+    && item.reason === 'receiver-type'));
+  const traced = traceSymbol(graph, { file: 'src/views/SearchPage.vue', symbol: 'search' });
+  assert.equal(traced.found, true);
+  const forward = traced.items[0].forward;
+  assert.ok(forward.some((step) => step.node.id === childLoad.id));
+  assert.ok(forward.some((step) => step.node.id === inline.id));
+  assert.ok(forward.some((step) => step.node.id === loader.id));
+  assert.ok(forward.some((step) => step.node.kind === 'api-call'));
+  assert.ok(forward.some((step) => step.node.kind === 'endpoint'));
+  assert.ok(!(graph.meta.frontend.unresolvedReceivers ?? []).some((item) => item.file.endsWith('SearchPage.vue')));
+  assert.ok((graph.meta.frontend.unresolvedReceivers ?? []).some((item) => item.file.endsWith('NoBinding.vue')
+    && item.reason === 'receiver-binding-missing' && item.receiver === 'missingRef'));
+});

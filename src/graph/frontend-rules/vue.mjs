@@ -80,6 +80,61 @@ function readInlineCallback(value, valueStart, starts, file) {
   };
 }
 
+function findTagEnd(text, start) {
+  let quote = null;
+  for (let i = start + 1; i < text.length; i += 1) {
+    const char = text[i];
+    if (quote) {
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === '>') return i;
+  }
+  return -1;
+}
+
+/**
+ * Find the SFC root <template> by balancing nested <template #slot> blocks.
+ * A lazy regex would stop at the first `</template>` (a slot inside the root),
+ * silently dropping every ref/prop after the slot.
+ */
+function readTemplateBlock(text) {
+  const open = /<template(?=[\s>/])/i.exec(text);
+  if (!open) return null;
+  const openStart = open.index;
+  const openEnd = findTagEnd(text, openStart);
+  if (openEnd === -1) return null;
+  if (text.slice(openStart, openEnd + 1).trimEnd().endsWith('/>')) return null;
+
+  let depth = 1;
+  const token = /<(\/?)template(?=[\s>/])/gi;
+  token.lastIndex = openEnd + 1;
+  let match;
+  while ((match = token.exec(text)) !== null) {
+    const start = match.index;
+    const end = findTagEnd(text, start);
+    if (end === -1) break;
+    const closing = Boolean(match[1]);
+    const selfClosing = text.slice(start, end + 1).trimEnd().endsWith('/>');
+    if (closing) depth -= 1;
+    else if (!selfClosing) depth += 1;
+    if (depth === 0) {
+      return {
+        body: text.slice(openEnd + 1, start),
+        bodyStart: openEnd + 1,
+        openStart,
+        closeStart: start,
+      };
+    }
+    token.lastIndex = end + 1;
+  }
+  return null;
+}
+
 /**
  * Analyze one .vue file.
  * @returns {{refBindings:Array, propBindings:Array, exposed:Set, extraFunctions:Array}}
@@ -91,10 +146,10 @@ export function analyzeVueFile({ text, clean, starts, file, importMap }) {
   const exposed = readExposed(clean);
   if (!text || !importMap) return { refBindings, propBindings, exposed, extraFunctions };
 
-  const template = /<template\b[^>]*>([\s\S]*?)<\/template>/i.exec(text);
+  const template = readTemplateBlock(text);
   if (!template) return { refBindings, propBindings, exposed, extraFunctions };
-  const body = template[1];
-  const bodyStart = template.index + template[0].indexOf(body);
+  const body = template.body;
+  const bodyStart = template.bodyStart;
   // Attribute values may contain `>` (e.g. inline arrows), so skip quoted text.
   const tagPattern = /<([A-Za-z_$][\w$.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
   let tag;

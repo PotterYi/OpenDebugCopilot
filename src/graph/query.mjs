@@ -414,6 +414,16 @@ export function findEndpoints(graph, { method = null, path: rawPath = null, keyw
   return { query: { method: upper, path: queryPath, keyword: keywordText || null }, count: scored.length, items };
 }
 
+function symbolText(node) {
+  const name = String(node?.name ?? '');
+  if (node?.kind === 'function' && name.includes('#')) {
+    const shortName = name.split('#').pop();
+    const shortId = String(node.id ?? '').split('#').pop();
+    return `${shortName} ${shortId}`.toLowerCase();
+  }
+  return `${name} ${node?.id ?? ''}`.toLowerCase();
+}
+
 function resolveSymbolCandidates(index, { file = null, symbol = null, className = null, method = null, line = null } = {}) {
   const candidates = [];
   let fileMatched = false;
@@ -430,7 +440,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
         .flatMap(([, nodes]) => nodes);
     fileMatched = suffixMatches.length > 0;
     for (const node of suffixMatches) {
-      if (symbol && !`${node.name} ${node.id}`.toLowerCase().includes(String(symbol).toLowerCase())) continue;
+      if (symbol && !symbolText(node).includes(String(symbol).toLowerCase())) continue;
       if (method && !(node.kind === 'method' && node.name.includes(`#${method}@`))) continue;
       if (['method', 'function', 'class', 'endpoint', 'entry', 'api-call', 'sql'].includes(node.kind)) add(node);
     }
@@ -460,7 +470,7 @@ function resolveSymbolCandidates(index, { file = null, symbol = null, className 
     const needle = String(symbol).toLowerCase();
     for (const node of index.graph.nodes ?? []) {
       if (!['method', 'function', 'class', 'endpoint', 'entry', 'sql', 'api-call'].includes(node.kind)) continue;
-      if (node.name.toLowerCase().includes(needle) || node.id.toLowerCase().includes(needle)) add(node);
+      if (symbolText(node).includes(needle)) add(node);
       if (candidates.length >= 40) break;
     }
   }
