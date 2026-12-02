@@ -4,8 +4,8 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.49 |
-| 更新日期 | 2026-12-01 |
+| 文档版本 | v1.50 |
+| 更新日期 | 2026-12-02 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
 > 本索引是文档集的唯一入口。任何文档超过 500 行都必须拆分并在此登记；
@@ -32,7 +32,7 @@
 | 12 | [12-M2验收清单.md](./12-M2验收清单.md) | 自动化验收结果、真实鼠标手工步骤与正向判据、已知限制、验收记录 | 70 |
 | 13 | [13-M2打包评估.md](./13-M2打包评估.md) | M2 打包结论、electron-builder 草案、体积/网络风险、M3 落地步骤 | 81 |
 | 14 | [14-RuoYi靶场部署.md](./14-RuoYi靶场部署.md) | 本地 RuoYi 靶场：选型、Docker/MySQL/Redis、前后端启动、DebugCopilot 配置、验证结果与注意事项 | 219 |
-| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱：模型、静态索引、缓存/overlay、身份判重、方法级链路、堆栈反查、前端接收者类型规则、Vue 规则包、查询期 prop 跳转、工具/UI、验证与限制 | 224 |
+| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱：模型、静态索引、缓存/overlay、身份判重、方法级链路、堆栈反查、前端接收者类型规则、Vue 规则包、查询期 prop 跳转、入口图谱预查、工具/UI、验证与限制 | 232 |
 
 ## 2. 按问题找文档
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.50 | 2026-12-02 | 诊断入口图谱预查：请求/元素/Java 堆栈先由程序自动查询一次入口链路，仅高置信命中写入 `evidence.graph.preQuery` 和 `evidence.graphBrief`，链路 ≤8 步、入口 ≤2 条；未命中只写 `performed:false+reason`，不注入大结果。新增 `graph-prequery` 进度与 run.log 记录，便于 A/B 对比工具序列/轮次；新增 3 个预查用例，全量 484 个测试通过。详见 15 |
 | v1.49 | 2026-12-02 | 前端接收者规则重构：主索引按“接收者绑定 → 类型 → 方法”解析，支持直接 new / 自定义透明封装 / 工厂返回；接收者判定固定为“先剥透明封装中的实例化 → 再判 opaque → 最后工厂”，`reactive(new T())`/`ref(new T())`/`markRaw(readonly(new T()))` 解出类型且 high，`ref(null)`/`ref<T>()`/`computed`/`defineStore` 才 opaque，跨 `.ts/.tsx/.vue` 生效；同名多候选标 ambiguous 不连边；测试文件不参与索引；工厂解不出区分 external / project-unindexed / factory-no-return；Vue 规则包独立处理 template ref+defineExpose、嵌套 slot 配平扫描和 props 回调；prop-callback 移到查询期按当前页面补跳，合成函数显示 `CustomTable :loader`；元素 apiMethod 取第一个 request 方法；trace_symbol 文件命中后跳过全图同名兜底；全量 481 个测试通过。详见 15 |
 | v1.48 | 2026-11-30 | 图谱 overlay 身份修复：迁移/合并按文件+种类+去行号名字判重，行号漂移不再被当成 Agent 增量；旧重复 overlay 合并后自动清理；图谱版本升到 4。全量 476 个测试通过 |
 | v1.47 | 2026-11-30 | 文档同步：03 技术架构补齐代码图谱（BaseMapper/泛型父类/Dubbo REST/overlay/自动重建/紧凑工具输出）、构建环境与主题；04 增加图谱 overlay；05 补充图谱/Windows 构建环境数据边界；根 README 更新能力与 Roadmap。代码图谱已从 WIP 调整为已交付 |

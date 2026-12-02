@@ -461,6 +461,7 @@ const RESULT_SCHEMA = {
 function sanitizeEvidence(evidence) {
   return {
     symptom: evidence.symptom,
+    graphBrief: evidence.graphBrief,
     triage: evidence.triage,
     request: {
       method: evidence.request?.method,

@@ -55,6 +55,7 @@ import { buildReport, renderMarkdown } from '../report/report.mjs';
 import { createRunLog } from './run-log.mjs';
 import { evaluateRecheck } from './recheck.mjs';
 import { ensureGraphForDiagnosis, summarizeGraphEvidence } from '../graph/build.mjs';
+import { buildGraphPrequery } from '../graph/pre-query.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -671,8 +672,43 @@ async function diagnoseWithFired({
       })).element
     : null;
 
+  let graphPreQuery = null;
+  if (graphBundle?.available) {
+    const stacks = [];
+    for (const record of (logsResult.records ?? []).slice(0, 20)) {
+      if (Array.isArray(record.stack) && record.stack.length > 0) stacks.push(record.stack.join('\n'));
+    }
+    for (const error of fired.consoleErrors ?? []) {
+      const stack = Array.isArray(error.stack) ? error.stack.join('\n') : error.stack;
+      if (stack) stacks.push(String(stack));
+    }
+    progress('graph-prequery', '自动查询入口链路', 'start');
+    graphPreQuery = buildGraphPrequery(graphBundle.graph, {
+      request: fired.request,
+      element: elementContext,
+      stacks,
+    });
+    graphEvidence.preQuery = graphPreQuery;
+    if (graphPreQuery?.performed) {
+      progress(
+        'graph-prequery',
+        `已自动定位入口链路：${graphPreQuery.summary}`,
+        'done',
+        `${graphPreQuery.source}/${graphPreQuery.confidence}`,
+      );
+      await runLog.info(
+        `graph prequery source=${graphPreQuery.source} confidence=${graphPreQuery.confidence}`
+        + ` durationMs=${graphPreQuery.durationMs} summary=${graphPreQuery.summary}`,
+      );
+    } else {
+      progress('graph-prequery', '未找到高置信入口链路', 'done', graphPreQuery?.reason ?? null);
+      await runLog.info(`graph prequery skipped reason=${graphPreQuery?.reason ?? 'unknown'}`);
+    }
+  }
+
   const evidence = {
     symptom: { question, pageUrl: element?.page?.url ?? fired.request?.url ?? null },
+    ...(graphPreQuery?.performed ? { graphBrief: graphPreQuery.summary } : {}),
     triage: normalizedTriage ?? undefined,
     element: elementContext ?? undefined,
     request: {

@@ -100,6 +100,10 @@ test('first diagnosis auto-builds the graph and exposes graph tools', async (t) 
   assert.ok(captured.tools.specs.some((spec) => spec.name === 'find_endpoints'));
   assert.equal(captured.evidence.graph.available, true);
   assert.equal(captured.evidence.graph.status, 'built');
+  assert.equal(captured.evidence.graph.preQuery?.performed, true);
+  assert.equal(captured.evidence.graph.preQuery?.source, 'request');
+  assert.match(captured.evidence.graphBrief ?? '', /\/system\/user\/list/);
+  assert.ok(progress.some((event) => event.id === 'graph-prequery' && /自动定位入口链路/.test(event.label)));
 
   const endpoints = await captured.tools.tools.find_endpoints({ method: 'GET', path: '/prod-api/system/user/list' });
   assert.equal(endpoints.count, 1);

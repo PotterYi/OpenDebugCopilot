@@ -71,9 +71,11 @@ test('diagnoses a page element with component evidence and element gates', async
     screenshotDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zt9sAAAAASUVORK5CYII=',
   };
 
+  let capturedEvidence = null;
   const agent = {
     id: 'element-agent',
     async diagnose({ evidence }) {
+      capturedEvidence = evidence;
       assert.equal(evidence.element.selector, '#app > div.user-table');
       assert.match(evidence.element.source?.content ?? '', /listUser/);
       return {
@@ -124,6 +126,9 @@ test('diagnoses a page element with component evidence and element gates', async
   assert.ok(result.element.backendCandidates.some((candidate) => (
     candidate.file.includes('SysUserController.java')
   )));
+  assert.equal(capturedEvidence?.graph.preQuery?.source, 'element');
+  assert.equal(capturedEvidence?.graph.preQuery?.performed, true);
+  assert.match(capturedEvidence?.graphBrief ?? '', /\/system\/user\/list/);
   assert.equal(result.gates.ok, true, JSON.stringify(result.gates.checks));
   assert.ok(result.gates.checks.some((check) => check.name === 'element-captured' && check.ok));
   const persisted = JSON.parse(await readFile(path.join(runDir, 'result.json'), 'utf8'));
