@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildStaticGraph } from '../../src/graph/build.mjs';
 import { traceSymbol } from '../../src/graph/query.mjs';
+import { graphElementEvidence } from '../../src/evidence/element.mjs';
 import {
   makeFactoryBinding,
   parseBindingExpression,
@@ -38,12 +39,17 @@ test('receiver rules cover wrapped / unwrapped / factory / ambiguous / unresolve
     assert.equal(direct.via, 'direct-new');
     assert.equal(selectMethodCandidates({ typeTarget: shape.typeTarget, methodName: 'list', functions: shape.functions }).status, 'resolved');
 
-    const wrappedListed = parseBindingExpression('reactive(new SingletonApi())', { wrapperNames: ['reactive'] });
+    const wrappedListed = parseBindingExpression('wrapApi(new SingletonApi())', { wrapperNames: ['wrapApi'] });
     assert.equal(wrappedListed.confidence, 'high');
     assert.equal(wrappedListed.via, 'transparent-wrapper');
     const wrappedUnlisted = parseBindingExpression('customWrap(new SingletonApi())', { wrapperNames: [] });
     assert.equal(wrappedUnlisted.confidence, 'medium');
     assert.equal(wrappedUnlisted.via, 'wrapper-unlisted');
+    for (const opaque of ['reactive(new SingletonApi())', 'ref<SingletonApi>()', 'defineStore("x", {})']) {
+      const parsed = parseBindingExpression(opaque);
+      assert.equal(parsed.kind, 'opaque', opaque);
+      assert.equal(parsed.reason, 'framework-opaque');
+    }
 
     const factory = parseBindingExpression('createApi()');
     assert.equal(factory.kind, 'factory');
@@ -89,11 +95,13 @@ export class SingletonApi {
   list() { return http.request({ url: '/api/a/list' }) }
 }
 export const api = new SingletonApi()
-export const wrappedHigh = reactive(new SingletonApi())
+export const wrappedHigh = wrapApi(new SingletonApi())
+export const opaqueReactive = reactive(new SingletonApi())
+export function getApi() { return null }
 export function createSingleton(): SingletonApi { return new SingletonApi() }
 export class AmbiguousApi {
-  list() { return http.request({ url: '/api/a/list' }) }
-  list(x: any) { return x }
+  pick() { return http.request({ url: '/api/a/list' }) }
+  pick(x: any) { return x }
 }
 export const ambiguous = new AmbiguousApi()
 `);
@@ -102,10 +110,11 @@ export class NamedApi {
   list() { return http.request({ url: '/api/b/list' }) }
 }
 export const wrappedMedium = customWrap(new NamedApi())
+export function getApi() { return null }
 export function createNamed(): NamedApi { return new NamedApi() }
 export class NamedAmbiguousApi {
-  list() { return http.request({ url: '/api/b/list' }) }
-  list(x: any) { return x }
+  pick() { return http.request({ url: '/api/b/list' }) }
+  pick(x: any) { return x }
 }
 export const namedAmbiguous = new NamedAmbiguousApi()
 `);
@@ -131,15 +140,40 @@ function load() { return api.list() }
   await write(frontend, 'src/views/singleton-ambiguous.vue', `<template><div /></template>
 <script setup>
 import { ambiguous } from '@/api/singleton'
-function load() { return ambiguous.list() }
+function load() { return ambiguous.pick() }
+</script>
+`);
+  await write(frontend, 'src/views/singleton-opaque.vue', `<template><div /></template>
+<script setup>
+import { opaqueReactive } from '@/api/singleton'
+function load() { return opaqueReactive.list() }
 </script>
 `);
   await write(frontend, 'src/views/singleton-unknown.vue', `<template><div /></template>
 <script setup>
+import { getApi } from '@/api/singleton'
 const api = getApi()
 function load() { return api.list() }
 </script>
 `);
+  await write(frontend, 'src/views/external-composable.vue', `<template><div /></template>
+<script setup>
+import { useRoute } from 'vue-router'
+const route = useRoute()
+function go() { return route.push('/x') }
+</script>
+`);
+  await write(frontend, 'src/store/tabs.ts', `import { defineStore } from 'pinia'
+export const useTabsStore = defineStore('tabs', { state: () => ({}) })
+`);
+  await write(frontend, 'src/views/project-unindexed.vue', `<template><div /></template>
+<script setup>
+import { useTabsStore } from '@/store/tabs'
+const store = useTabsStore()
+function load() { return store.load() }
+</script>
+`);
+  await write(frontend, 'tests/request.test.mjs', `import axios from 'axios'\nexport const testCall = () => axios.get('/should/not/index')\n`);
   await write(frontend, 'src/views/named-direct.vue', `<template><div /></template>
 <script setup>
 import { NamedApi } from '@/api/named'
@@ -163,11 +197,12 @@ function load() { return api.list() }
   await write(frontend, 'src/views/named-ambiguous.vue', `<template><div /></template>
 <script setup>
 import { namedAmbiguous } from '@/api/named'
-function load() { return namedAmbiguous.list() }
+function load() { return namedAmbiguous.pick() }
 </script>
 `);
   await write(frontend, 'src/views/named-unknown.vue', `<template><div /></template>
 <script setup>
+import { getApi } from '@/api/named'
 const api = getApi()
 function load() { return api.list() }
 </script>
@@ -176,7 +211,7 @@ function load() { return api.list() }
   const bundle = await buildStaticGraph({
     graphsDir: path.join(TMP, 'graphs'),
     roots: { backendRoot: backend, frontendRoot: frontend },
-    transparentWrappers: ['reactive'],
+    transparentWrappers: ['wrapApi'],
   });
   const graph = bundle.graph;
   const fn = (suffix) => graph.nodes.find((node) => node.kind === 'function' && node.name.endsWith(suffix));
@@ -197,13 +232,18 @@ function load() { return api.list() }
   assert.equal(edge('singleton-factory.vue#load', 'singleton.ts#list').confidence, 'medium');
   assert.equal(edge('named-factory.vue#load', 'named.ts#list').confidence, 'medium');
 
-  assert.equal(edge('singleton-ambiguous.vue#load', 'singleton.ts#list'), undefined);
-  assert.equal(edge('named-ambiguous.vue#load', 'named.ts#list'), undefined);
+  assert.equal(edge('singleton-ambiguous.vue#load', 'singleton.ts#pick'), undefined);
+  assert.equal(edge('named-ambiguous.vue#load', 'named.ts#pick'), undefined);
   const issues = graph.meta.frontend.unresolvedReceivers;
   assert.ok(issues.some((item) => item.file.endsWith('singleton-ambiguous.vue') && item.reason === 'ambiguous-method'));
   assert.ok(issues.some((item) => item.file.endsWith('named-ambiguous.vue') && item.reason === 'ambiguous-method'));
   assert.ok(issues.some((item) => item.file.endsWith('singleton-unknown.vue') && item.reason === 'factory-no-return'));
   assert.ok(issues.some((item) => item.file.endsWith('named-unknown.vue') && item.reason === 'factory-no-return'));
+  assert.ok(issues.some((item) => item.file.endsWith('project-unindexed.vue') && item.reason === 'project-unindexed'));
+  assert.ok(!issues.some((item) => item.file.endsWith('external-composable.vue')));
+  assert.ok(!issues.some((item) => item.file.endsWith('singleton-opaque.vue')));
+  assert.equal(edge('singleton-opaque.vue#load', 'singleton.ts#list'), undefined);
+  assert.ok(!graph.nodes.some((node) => node.file?.startsWith('tests/')));
 
   const traced = traceSymbol(graph, { file: 'src/views/singleton-direct.vue', symbol: 'load' });
   assert.equal(traced.found, true);
@@ -244,12 +284,15 @@ function refresh() { return tableRef.value?.load() }
 <script setup>
 const props = defineProps()
 function run() { return props.onLoad?.() }
+defineExpose({ run })
 </script>
 `);
-  await write(frontend, 'src/views/PropParent.vue', `<template><PropChild :on-load="handleLoad" /></template>
+  await write(frontend, 'src/views/PropParent.vue', `<template><PropChild ref="childRef" :on-load="handleLoad" /></template>
 <script setup>
 import PropChild from '@/components/PropChild.vue'
 import { listUser } from '@/api/user'
+const childRef = ref()
+function search() { return childRef.value?.run() }
 function handleLoad() { return listUser() }
 </script>
 `);
@@ -257,12 +300,15 @@ function handleLoad() { return listUser() }
 <script setup>
 const props = defineProps()
 function run() { return props.onLoad?.() }
+defineExpose({ run })
 </script>
 `);
-  await write(frontend, 'src/views/InlineParent.vue', `<template><InlineChild @load="() => listUser()" /></template>
+  await write(frontend, 'src/views/InlineParent.vue', `<template><InlineChild ref="childRef" @load="() => listUser()" /></template>
 <script setup>
 import InlineChild from '@/components/InlineChild.vue'
 import { listUser } from '@/api/user'
+const childRef = ref()
+function runSearch() { return childRef.value?.run() }
 </script>
 `);
 
@@ -284,18 +330,34 @@ import { listUser } from '@/api/user'
   const tracedRef = traceSymbol(graph, { file: 'src/views/RefParent.vue', symbol: 'refresh' });
   assert.ok(tracedRef.items[0].forward.some((step) => step.node.kind === 'endpoint'));
 
-  const propEdge = edge('PropChild.vue#run', 'PropParent.vue#handleLoad', 'prop-callback');
-  assert.ok(propEdge);
+  assert.equal(edge('PropChild.vue#run', 'PropParent.vue#handleLoad', 'prop-callback'), undefined);
+  const propBinding = graph.meta.frontend.propBindings.find((item) => item.childFile.endsWith('PropChild.vue')
+    && item.propName === 'onLoad');
+  assert.ok(propBinding);
+  const propElement = {
+    page: { url: 'http://localhost/system/user', route: '/system/user' },
+    text: '', classes: [], attributes: {},
+    framework: { componentName: 'PropParent', componentFile: '/src/views/PropParent.vue' },
+  };
+  const propEvidence = graphElementEvidence(propElement, ['src/views/PropParent.vue'], graph);
+  assert.ok(propEvidence.apis.some((item) => item.url === '/system/user/list'));
+
   const inlineFn = graph.nodes.find((node) => node.kind === 'function'
     && node.file === 'src/views/InlineParent.vue'
-    && node.name.includes('__vue_prop_onLoad_'));
+    && node.meta?.internalName?.startsWith('__vue_prop_onLoad_'));
   assert.ok(inlineFn);
-  const fromRun = fn('InlineChild.vue#run');
-  const inlineEdge = graph.edges.find((item) => item.from === fromRun?.id
-    && item.to === inlineFn.id && item.reason === 'prop-callback');
-  assert.ok(inlineEdge);
-  const tracedInline = traceSymbol(graph, { file: 'src/views/InlineParent.vue', symbol: '__vue_prop_onLoad_' });
-  assert.ok(tracedInline.items.some((item) => item.forward.some((step) => step.node.kind === 'endpoint')));
+  assert.ok(inlineFn.name.endsWith('InlineChild @load'));
+  const inlineBinding = graph.meta.frontend.propBindings.find((item) => item.childFile.endsWith('InlineChild.vue')
+    && item.propName === 'onLoad');
+  assert.ok(inlineBinding);
+  assert.ok(inlineBinding.callbackDisplayName.includes('InlineChild @load'));
+  const inlineElement = {
+    page: { url: 'http://localhost/system/user', route: '/system/user' },
+    text: '', classes: [], attributes: {},
+    framework: { componentName: 'InlineParent', componentFile: '/src/views/InlineParent.vue' },
+  };
+  const inlineEvidence = graphElementEvidence(inlineElement, ['src/views/InlineParent.vue'], graph);
+  assert.ok(inlineEvidence.apis.some((item) => item.url === '/system/user/list'));
 });
 
 test('reads the root template across nested slot templates', async (t) => {
@@ -368,22 +430,34 @@ function broken() { return missingRef.value?.load() }
   const childLoad = fn('CustomTable.vue#load');
   const loader = fn('table.ts#loader');
   const inline = graph.nodes.find((node) => node.kind === 'function'
-    && node.file === 'src/views/SearchPage.vue' && node.name.includes('__vue_prop_loader_'));
+    && node.file === 'src/views/SearchPage.vue'
+    && node.meta?.internalName?.startsWith('__vue_prop_loader_'));
   assert.ok(search && childLoad && loader && inline);
+  assert.ok(inline.name.endsWith('CustomTable :loader'));
   assert.ok(graph.edges.some((item) => item.from === search.id && item.to === childLoad.id
     && item.reason === 'component-ref-call'));
-  assert.ok(graph.edges.some((item) => item.from === childLoad.id && item.to === inline.id
-    && item.reason === 'prop-callback'));
   assert.ok(graph.edges.some((item) => item.from === inline.id && item.to === loader.id
     && item.reason === 'receiver-type'));
+  assert.equal(graph.edges.some((item) => item.reason === 'prop-callback'), false);
+  const slotBinding = graph.meta.frontend.propBindings.find((item) => item.childFile.endsWith('CustomTable.vue')
+    && item.propName === 'loader');
+  assert.ok(slotBinding);
+  assert.ok(slotBinding.callbackDisplayName.includes('CustomTable :loader'));
   const traced = traceSymbol(graph, { file: 'src/views/SearchPage.vue', symbol: 'search' });
   assert.equal(traced.found, true);
-  const forward = traced.items[0].forward;
-  assert.ok(forward.some((step) => step.node.id === childLoad.id));
-  assert.ok(forward.some((step) => step.node.id === inline.id));
-  assert.ok(forward.some((step) => step.node.id === loader.id));
-  assert.ok(forward.some((step) => step.node.kind === 'api-call'));
-  assert.ok(forward.some((step) => step.node.kind === 'endpoint'));
+  assert.ok(traced.items[0].forward.some((step) => step.node.id === childLoad.id));
+
+  const element = {
+    page: { url: 'http://localhost/api/table', route: '/api/table' },
+    text: '', classes: [], attributes: {},
+    framework: { componentName: 'SearchPage', componentFile: '/src/views/SearchPage.vue' },
+  };
+  const evidence = graphElementEvidence(element, ['src/views/SearchPage.vue'], graph);
+  assert.ok(evidence.apis.some((item) => item.url === '/api/table/load'));
+  const candidate = evidence.apis.find((item) => item.url === '/api/table/load');
+  assert.equal(candidate.apiMethod?.name, 'loader');
+  assert.ok(candidate.viaFunctions.some((item) => item.id === childLoad.id));
+  assert.ok(candidate.viaFunctions.some((item) => item.id === inline.id));
   assert.ok(!(graph.meta.frontend.unresolvedReceivers ?? []).some((item) => item.file.endsWith('SearchPage.vue')));
   assert.ok((graph.meta.frontend.unresolvedReceivers ?? []).some((item) => item.file.endsWith('NoBinding.vue')
     && item.reason === 'receiver-binding-missing' && item.receiver === 'missingRef'));

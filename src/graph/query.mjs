@@ -419,7 +419,8 @@ function symbolText(node) {
   if (node?.kind === 'function' && name.includes('#')) {
     const shortName = name.split('#').pop();
     const shortId = String(node.id ?? '').split('#').pop();
-    return `${shortName} ${shortId}`.toLowerCase();
+    const internal = node.meta?.internalName ?? '';
+    return `${shortName} ${shortId} ${internal}`.toLowerCase();
   }
   return `${name} ${node?.id ?? ''}`.toLowerCase();
 }

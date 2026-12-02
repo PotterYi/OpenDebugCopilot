@@ -13,7 +13,7 @@ import {
   selectMethodCandidates,
   unresolvedReceiver,
 } from './frontend-receivers.mjs';
-import { analyzeFileRules, transparentWrappersForFile } from './frontend-rules/index.mjs';
+import { analyzeFileRules, opaqueWrappersForFile, transparentWrappersForFile } from './frontend-rules/index.mjs';
 
 const WEB_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue']);
 const IGNORED_DIRS = new Set([
@@ -22,9 +22,15 @@ const IGNORED_DIRS = new Set([
 ]);
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const PROXY_PREFIXES = ['/prod-api', '/dev-api', '/stage-api', '/api'];
+const TEST_DIRS = new Set(['tests', 'test', '__tests__', '__mocks__', 'e2e']);
 
 const normalizeRel = (value) => String(value ?? '').split('\\').join('/');
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const isTestWebFile = (relative) => {
+  const text = normalizeRel(relative);
+  if (text.split('/').some((segment) => TEST_DIRS.has(segment.toLowerCase()))) return true;
+  return /\.(?:test|spec|e2e)\.[^./]+$/i.test(text);
+};
 
 function lineStarts(text) {
   const starts = [0];
@@ -618,9 +624,33 @@ export async function indexWeb({
   }
 
   onProgress?.({ label: '扫描前端源码', status: 'start' });
-  const files = await walk(resolvedRoot, (name) => WEB_EXTS.has(path.extname(name).toLowerCase()) && !name.includes('.min.'), maxFiles);
-  const relativeFiles = files.map((file) => normalizeRel(path.relative(resolvedRoot, file)));
+  const walked = await walk(
+    resolvedRoot,
+    (name) => WEB_EXTS.has(path.extname(name).toLowerCase()) && !name.includes('.min.'),
+    maxFiles,
+  );
+  const pairs = walked
+    .map((file) => ({ file, relative: normalizeRel(path.relative(resolvedRoot, file)) }))
+    .filter((item) => !isTestWebFile(item.relative));
+  const files = pairs.map((item) => item.file);
+  const relativeFiles = pairs.map((item) => item.relative);
   const fileSet = new Set(relativeFiles);
+  const frameworks = new Set();
+  if (relativeFiles.some((file) => file.toLowerCase().endsWith('.vue'))) frameworks.add('vue');
+  if (!frameworks.has('vue')) {
+    for (const base of [resolvedRoot, path.dirname(resolvedRoot)]) {
+      try {
+        const pkg = JSON.parse(await readFile(path.join(base, 'package.json'), 'utf8'));
+        const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+        if (deps.vue) {
+          frameworks.add('vue');
+          break;
+        }
+      } catch {
+        // no readable package.json at this level
+      }
+    }
+  }
 
   const nodes = [];
   const edges = [];
@@ -680,9 +710,10 @@ export async function indexWeb({
         confidence: resolved.confidence,
       });
     }
-    const wrapperNames = transparentWrappersForFile(relative, transparentWrappers);
+    const wrapperNames = transparentWrappersForFile(relative, transparentWrappers, frameworks);
+    const opaqueWrappers = opaqueWrappersForFile(relative, frameworks);
     const { functions, classRanges } = extractFunctions(clean, structural, relative);
-    const ruleInfo = analyzeFileRules({ text, clean, starts, file: relative, importMap });
+    const ruleInfo = analyzeFileRules({ text, clean, starts, file: relative, importMap, frameworks });
     functions.push(...(ruleInfo.extraFunctions ?? []));
     const classFields = extractClassFields(clean, classRanges);
     const instances = extractFileInstances(clean);
@@ -692,6 +723,7 @@ export async function indexWeb({
       lineAt,
       file: relative,
       wrapperNames,
+      opaqueWrappers,
       classFields,
       extraBindings: ruleInfo.refBindings,
     });
@@ -701,7 +733,7 @@ export async function indexWeb({
       addNode({
         id: nodeId,
         kind: 'function',
-        name: `${relative}#${fn.name}`,
+        name: `${relative}#${fn.displayName ?? fn.name}`,
         file: relative,
         line: fn.line,
         meta: {
@@ -713,6 +745,9 @@ export async function indexWeb({
           exportName: fn.exportName ?? null,
           fnKind: fn.kind,
           ownerClass: fn.ownerClass ?? null,
+          internalName: fn.displayName ? fn.name : undefined,
+          displayName: fn.displayName ?? undefined,
+          synthetic: fn.synthetic ?? undefined,
           startLine: fn.line,
           endLine: lineAt(starts, fn.bodyEnd),
         },
@@ -830,7 +865,7 @@ export async function indexWeb({
   }
   const allFunctionsByFile = new Map();
   const factoriesByFile = new Map();
-  const propCallbackMap = new Map();
+  const propBindings = [];
   const exposedByFile = new Map();
   for (const data of fileData) {
     allFunctionsByFile.set(data.relative, data.functions);
@@ -852,14 +887,17 @@ export async function indexWeb({
     }
     factoriesByFile.set(data.relative, factories);
     for (const binding of data.propBindings ?? []) {
-      const key = `${binding.childFile}|${binding.propName}`;
-      if (!propCallbackMap.has(key)) propCallbackMap.set(key, []);
-      propCallbackMap.get(key).push(binding);
+      const callbackFn = functionsByFile.get(binding.parentFile)?.get(binding.callbackName);
+      if (!callbackFn?.nodeId) continue;
+      propBindings.push({
+        ...binding,
+        callbackNodeId: callbackFn.nodeId,
+        callbackDisplayName: binding.callbackDisplayName ?? callbackFn.displayName ?? callbackFn.name,
+      });
     }
   }
   const unresolvedReceivers = [];
-  const functionsForType = (file, methodName) => (allFunctionsByFile.get(file) ?? [])
-    .filter((fn) => fn.name === methodName);
+  const propCalls = [];
   const typeTargetFor = (typeName, fromFile, importMap) => {
     const text = String(typeName ?? '').trim();
     if (!text) return null;
@@ -881,6 +919,22 @@ export async function indexWeb({
       if (remote) return remote;
     }
     return null;
+  };
+  const classifyFactory = (name, fromFile, importMap) => {
+    if (functionsByFile.get(fromFile)?.has(name)) return 'factory-no-return';
+    const data = fileData.find((item) => item.relative === fromFile);
+    const imported = data?.imports?.find((item) => item.local === name);
+    if (!imported) return 'external';
+    const resolved = importMap?.get(imported.local);
+    if (resolved?.targetFile) {
+      const target = functionsByFile.get(resolved.targetFile);
+      const symbol = imported.imported === 'default' ? 'default' : imported.imported;
+      return target?.has(symbol) || target?.has(name) ? 'factory-no-return' : 'project-unindexed';
+    }
+    const spec = String(imported.spec ?? '');
+    if (!spec.startsWith('.') && !spec.startsWith('@/') && !spec.startsWith('~@/')) return 'external';
+    if (spec.startsWith('../') || spec.startsWith('..\\')) return 'external';
+    return 'project-unindexed';
   };
   const functionsByClass = new Map();
   const classFieldsByClass = new Map();
@@ -943,6 +997,10 @@ export async function indexWeb({
       }
       return null;
     }
+    // Framework primitives (ref/reactive/computed/defineStore/...) are opaque:
+    // type cannot be determined statically, so they must not create edges,
+    // unresolved records, or noise.
+    if (binding.kind === 'opaque') return null;
     // Ordinary object literals / scalar assignments are not receivers. Only
     // real type sources (new / wrapper / factory / template ref) produce
     // receiver edges or unresolved-receiver records.
@@ -954,7 +1012,15 @@ export async function indexWeb({
       typeTarget = { file: binding.typeFile, className: binding.className ?? null, via: binding.via };
     } else if (binding.kind === 'factory') {
       const factory = resolveFactory(binding.factory, bindingFile, bindingImportMap);
-      if (!factory) return { status: 'unresolved', reason: 'factory-no-return', receiver: receiverName };
+      if (!factory) {
+        const classification = classifyFactory(binding.factory, bindingFile, bindingImportMap);
+        if (classification === 'external') return null;
+        return {
+          status: 'unresolved',
+          reason: classification === 'factory-no-return' ? 'factory-no-return' : 'project-unindexed',
+          receiver: receiverName,
+        };
+      }
       const factoryData = fileData.find((item) => item.relative === factory.file);
       typeTarget = typeTargetFor(factory.typeName, factory.file, factoryData?.importMap);
       confidence = factory.confidence ?? 'medium';
@@ -999,6 +1065,16 @@ export async function indexWeb({
     const localByName = functionsByFile.get(data.relative) ?? new Map();
     for (const fn of data.functions) {
       for (const call of fn.calls ?? []) {
+        if (call.kind === 'prop' && call.propName) {
+          propCalls.push({
+            file: data.relative,
+            functionId: fn.nodeId,
+            functionName: fn.name,
+            functionDisplayName: fn.displayName ?? fn.name,
+            line: call.line,
+            propName: call.propName,
+          });
+        }
         let target = null;
         let confidence = 'high';
         let reason = 'local-call';
@@ -1068,15 +1144,6 @@ export async function indexWeb({
               continue;
             }
           }
-        } else if (call.kind === 'prop' || call.kind === 'param') {
-          const propName = call.propName ?? call.paramName;
-          const bindings = propCallbackMap.get(`${data.relative}|${propName}`) ?? [];
-          if (bindings.length === 1) {
-            const binding = bindings[0];
-            target = functionsByFile.get(binding.parentFile)?.get(binding.callbackName) ?? null;
-            confidence = 'medium';
-            reason = 'prop-callback';
-          }
         }
         if (!target) {
           const resolved = resolveReceiverCall(call, fn, data);
@@ -1123,6 +1190,8 @@ export async function indexWeb({
       unresolvedReceivers: unresolvedReceivers.length,
     },
     unresolvedReceivers,
+    propCalls,
+    propBindings,
     warnings,
   };
 }

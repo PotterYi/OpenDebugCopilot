@@ -268,13 +268,28 @@ function functionSignalScore(node, element) {
  * Falls back to static file scanning only when the graph has no matching
  * component functions.
  */
-function graphElementEvidence(element, componentFiles, graph) {
+export function graphElementEvidence(element, componentFiles, graph) {
   const functions = (graph?.nodes ?? []).filter((node) => node.kind === 'function'
+    && !node.meta?.synthetic
     && graphFileMatches(node.file, componentFiles));
   const componentFunctions = functions
     .map((node) => ({ node, score: functionSignalScore(node, element) }))
     .sort((a, b) => b.score - a.score || a.node.line - b.node.line)
     .slice(0, 12);
+
+  // Query-time prop hop: only the current page's propBindings are considered,
+  // so a child component reused by multiple pages is no longer ambiguous.
+  const propCallsByFunction = new Map();
+  for (const call of graph?.meta?.frontend?.propCalls ?? []) {
+    if (!propCallsByFunction.has(call.functionId)) propCallsByFunction.set(call.functionId, []);
+    propCallsByFunction.get(call.functionId).push(call);
+  }
+  const pageBindings = new Map();
+  for (const binding of graph?.meta?.frontend?.propBindings ?? []) {
+    if (!graphFileMatches(binding.parentFile, componentFiles)) continue;
+    pageBindings.set(`${binding.childFile}|${binding.propName}`, binding);
+  }
+
   const apis = [];
   const backendCandidates = [];
   const unresolvedReceivers = [];
@@ -296,7 +311,29 @@ function graphElementEvidence(element, componentFiles, graph) {
     let endpoint = null;
     let handler = null;
     let lastFunction = null;
-    for (const step of item.forward ?? []) {
+    const steps = [...(item.forward ?? [])];
+    const seenNodes = new Set([node.id, ...steps.map((step) => step.node.id)]);
+    const hopFunctions = [];
+    for (let index = 0; index < steps.length; index += 1) {
+      const step = steps[index];
+      if (step.node.kind !== 'function') continue;
+      const propCalls = propCallsByFunction.get(step.node.id) ?? [];
+      for (const propCall of propCalls) {
+        const binding = pageBindings.get(`${step.node.file}|${propCall.propName}`);
+        if (!binding?.callbackNodeId || seenNodes.has(binding.callbackNodeId)) continue;
+        seenNodes.add(binding.callbackNodeId);
+        const callbackNode = (graph.nodes ?? []).find((candidate) => candidate.id === binding.callbackNodeId);
+        if (callbackNode) hopFunctions.push(callbackNode);
+        const follow = traceSymbol(graph, { file: binding.parentFile, symbol: binding.callbackName });
+        const followItem = follow.items?.find((candidate) => candidate.node?.id === binding.callbackNodeId);
+        for (const next of followItem?.forward ?? []) {
+          if (seenNodes.has(next.node.id)) continue;
+          seenNodes.add(next.node.id);
+          steps.push(next);
+        }
+      }
+    }
+    for (const step of steps) {
       if (step.node.kind === 'function' && step.node.id !== node.id) lastFunction = step.node;
       if (!apiCall && step.node.kind === 'api-call') {
         apiCall = step.node;
@@ -318,6 +355,8 @@ function graphElementEvidence(element, componentFiles, graph) {
       imported: `${functionNameOf(node)} → ${apiMethod ? functionNameOf(apiMethod) : (apiCall?.name ?? 'API')}`,
       componentFunction: { name: functionNameOf(node), file: node.file, line: node.line },
       apiMethod: apiMethod ? { name: functionNameOf(apiMethod), file: apiMethod.file, line: apiMethod.line } : null,
+      viaFunctions: [...hopFunctions, ...steps.map((step) => step.node).filter((item) => item.kind === 'function')]
+        .map((item) => ({ id: item.id, name: functionNameOf(item), file: item.file, line: item.line })),
       confidence: 'high',
       reason: 'graph-chain',
     });

@@ -191,6 +191,7 @@ export function analyzeVueFile({ text, clean, starts, file, importMap }) {
       if (inline) {
         callbackName = `__vue_prop_${propName}_${seq}`;
         inline.name = callbackName;
+        inline.displayName = `${tagName} ${isEvent ? `@${rawName}` : `:${propName}`}`;
         extraFunctions.push(inline);
       } else if (/^[A-Za-z_$][\w$]*$/.test(value)) {
         callbackName = value;
@@ -201,6 +202,8 @@ export function analyzeVueFile({ text, clean, starts, file, importMap }) {
           propName,
           eventName: isEvent ? rawName : null,
           callbackName,
+          callbackDisplayName: inline?.displayName ?? callbackName,
+          tagName,
           parentFile: file,
           line: lineAtFrom(starts, attrsStart + prop.index),
         });
@@ -213,6 +216,7 @@ export function analyzeVueFile({ text, clean, starts, file, importMap }) {
 export const vueRules = Object.freeze({
   id: 'vue',
   extensions: ['.vue'],
-  transparentWrappers: ['ref', 'shallowRef', 'reactive', 'shallowReactive', 'readonly', 'markRaw'],
+  appliesToAllWhenEnabled: true,
+  opaqueWrappers: ['ref', 'shallowRef', 'reactive', 'shallowReactive', 'readonly', 'shallowReadonly', 'computed', 'defineStore', 'createPinia', 'storeToRefs'],
   analyze: analyzeVueFile,
 });

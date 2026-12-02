@@ -139,6 +139,8 @@ export async function buildStaticGraph({
         },
         frontend: {
           unresolvedReceivers: (frontend.unresolvedReceivers ?? []).slice(0, 500),
+          propCalls: (frontend.propCalls ?? []).slice(0, 500),
+          propBindings: (frontend.propBindings ?? []).slice(0, 500),
           transparentWrappers: Array.isArray(transparentWrappers) ? transparentWrappers.slice(0, 50) : [],
         },
         warnings: [...(backend.warnings ?? []), ...(frontend.warnings ?? [])].slice(0, 20),

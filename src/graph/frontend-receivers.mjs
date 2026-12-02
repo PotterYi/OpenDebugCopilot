@@ -13,6 +13,10 @@
 const TYPE = '([A-Za-z_$][\\w$.]*)';
 
 export const DEFAULT_TRANSPARENT_WRAPPERS = Object.freeze([]);
+export const DEFAULT_OPAQUE_WRAPPERS = Object.freeze([
+  'ref', 'shallowRef', 'reactive', 'shallowReactive', 'readonly', 'shallowReadonly',
+  'computed', 'defineStore', 'createPinia', 'storeToRefs',
+]);
 
 const lastSegment = (value) => String(value ?? '').split('.').pop();
 
@@ -29,9 +33,20 @@ function wrapperConfidence(wrapper, wrapperNames) {
  * A wrapper around `new T()` is still unwrapped when the wrapper is not in the
  * allow-list; only its confidence drops, so the chain is not silently lost.
  */
-export function parseBindingExpression(expression, { wrapperNames = DEFAULT_TRANSPARENT_WRAPPERS } = {}) {
+export function parseBindingExpression(expression, {
+  wrapperNames = DEFAULT_TRANSPARENT_WRAPPERS,
+  opaqueWrappers = DEFAULT_OPAQUE_WRAPPERS,
+} = {}) {
   const text = String(expression ?? '').trim().replace(/;\s*$/, '');
   if (!text) return { kind: 'unknown', reason: 'empty-expression' };
+
+  const callName = new RegExp(String.raw`^(?:await\s+)?${TYPE}\s*(?:<[^>]*>)?\s*\(`).exec(text);
+  if (callName) {
+    const name = lastSegment(callName[1]);
+    if (Array.isArray(opaqueWrappers) && opaqueWrappers.includes(name)) {
+      return { kind: 'opaque', wrapper: callName[1], reason: 'framework-opaque' };
+    }
+  }
 
   const direct = new RegExp(String.raw`^new\s+${TYPE}\s*(?:<[^>]*>)?\s*\(`).exec(text);
   if (direct) {
@@ -78,6 +93,7 @@ export function collectReceiverBindings({
   lineAt,
   file,
   wrapperNames = DEFAULT_TRANSPARENT_WRAPPERS,
+  opaqueWrappers = DEFAULT_OPAQUE_WRAPPERS,
   classFields = new Map(),
   extraBindings = [],
 } = {}) {
@@ -91,7 +107,7 @@ export function collectReceiverBindings({
   const assignment = /\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=\n]+)?=\s*([^;\n]+)/g;
   let match;
   while (clean && (match = assignment.exec(clean)) !== null) {
-    const parsed = parseBindingExpression(match[2], { wrapperNames });
+    const parsed = parseBindingExpression(match[2], { wrapperNames, opaqueWrappers });
     const line = starts && lineAt ? lineAt(starts, match.index) : null;
     add(match[1], { ...parsed, line, source: 'assignment' });
   }
