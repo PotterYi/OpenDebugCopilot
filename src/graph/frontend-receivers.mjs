@@ -13,6 +13,9 @@
 const TYPE = '([A-Za-z_$][\\w$.]*)';
 
 export const DEFAULT_TRANSPARENT_WRAPPERS = Object.freeze([]);
+export const FRAMEWORK_TRANSPARENT_WRAPPERS = Object.freeze([
+  'ref', 'shallowRef', 'reactive', 'shallowReactive', 'readonly', 'shallowReadonly', 'markRaw',
+]);
 export const DEFAULT_OPAQUE_WRAPPERS = Object.freeze([
   'ref', 'shallowRef', 'reactive', 'shallowReactive', 'readonly', 'shallowReadonly',
   'computed', 'defineStore', 'createPinia', 'storeToRefs',
@@ -20,12 +23,62 @@ export const DEFAULT_OPAQUE_WRAPPERS = Object.freeze([
 
 const lastSegment = (value) => String(value ?? '').split('.').pop();
 
-function wrapperConfidence(wrapper, wrapperNames) {
-  const name = lastSegment(wrapper);
-  const listed = Array.isArray(wrapperNames) && wrapperNames.includes(name);
-  return listed
-    ? { confidence: 'high', via: 'transparent-wrapper' }
-    : { confidence: 'medium', via: 'wrapper-unlisted' };
+function readCall(expression) {
+  const text = String(expression ?? '').trim();
+  const match = new RegExp(String.raw`^(?:await\s+)?${TYPE}\s*(?:<[^>]*>)?\s*\(`).exec(text);
+  if (!match) return null;
+  const open = match[0].lastIndexOf('(');
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < text.length; i += 1) {
+    const char = text[i];
+    if (quote) {
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      quote = char;
+      continue;
+    }
+    if (char === '(') depth += 1;
+    else if (char === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return { name: match[1], inner: text.slice(open + 1, i), outer: text.slice(0, i + 1) };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Step 1: peel any number of wrapper calls looking for `new T()`.
+ * Returns the instantiated type plus whether every wrapper is in the
+ * transparent list (framework primitives + configured wrappers).
+ */
+function peelInstantiation(expression, wrapperNames) {
+  let current = String(expression ?? '').trim();
+  const wrappers = [];
+  for (let depth = 0; depth < 10; depth += 1) {
+    const direct = new RegExp(String.raw`^new\s+${TYPE}\s*(?:<[^>]*>)?\s*\(`).exec(current);
+    if (direct) {
+      const allListed = wrappers.every((item) => item.listed);
+      return {
+        typeName: direct[1],
+        wrappers,
+        confidence: allListed ? 'high' : 'medium',
+        via: allListed ? 'transparent-wrapper' : 'wrapper-unlisted',
+      };
+    }
+    const call = readCall(current);
+    if (!call) return null;
+    const name = lastSegment(call.name);
+    const listed = FRAMEWORK_TRANSPARENT_WRAPPERS.includes(name)
+      || (Array.isArray(wrapperNames) && wrapperNames.includes(name));
+    wrappers.push({ name: call.name, listed });
+    current = call.inner.trim();
+  }
+  return null;
 }
 
 /**
@@ -40,44 +93,32 @@ export function parseBindingExpression(expression, {
   const text = String(expression ?? '').trim().replace(/;\s*$/, '');
   if (!text) return { kind: 'unknown', reason: 'empty-expression' };
 
-  const callName = new RegExp(String.raw`^(?:await\s+)?${TYPE}\s*(?:<[^>]*>)?\s*\(`).exec(text);
-  if (callName) {
-    const name = lastSegment(callName[1]);
-    if (Array.isArray(opaqueWrappers) && opaqueWrappers.includes(name)) {
-      return { kind: 'opaque', wrapper: callName[1], reason: 'framework-opaque' };
+  // 1. Instantiation wins over opaque wrappers: reactive(new T()), ref(new T()),
+  //    markRaw(readonly(new T())) must still resolve to T.
+  const peeled = peelInstantiation(text, wrapperNames);
+  if (peeled) {
+    if (peeled.wrappers.length === 0) {
+      return { kind: 'new', typeName: peeled.typeName, confidence: 'high', via: 'direct-new' };
     }
-  }
-
-  const direct = new RegExp(String.raw`^new\s+${TYPE}\s*(?:<[^>]*>)?\s*\(`).exec(text);
-  if (direct) {
-    return { kind: 'new', typeName: direct[1], confidence: 'high', via: 'direct-new' };
-  }
-
-  const wrappedNew = new RegExp(
-    String.raw`^${TYPE}\s*(?:<[^>]*>)?\s*\(\s*new\s+${TYPE}\s*(?:<[^>]*>)?\s*\(`,
-  ).exec(text);
-  if (wrappedNew) {
     return {
       kind: 'wrapper',
-      wrapper: wrappedNew[1],
-      typeName: wrappedNew[2],
-      ...wrapperConfidence(wrappedNew[1], wrapperNames),
+      wrapper: peeled.wrappers[0]?.name,
+      typeName: peeled.typeName,
+      confidence: peeled.confidence,
+      via: peeled.via,
+      wrappers: peeled.wrappers.map((item) => item.name),
     };
   }
 
-  const wrappedGeneric = new RegExp(String.raw`^${TYPE}\s*<\s*${TYPE}\s*>\s*\(`).exec(text);
-  if (wrappedGeneric) {
-    return {
-      kind: 'wrapper',
-      wrapper: wrappedGeneric[1],
-      typeName: wrappedGeneric[2],
-      ...wrapperConfidence(wrappedGeneric[1], wrapperNames),
-    };
-  }
-
-  const factory = new RegExp(String.raw`^${TYPE}\s*(?:<[^>]*>)?\s*\(`).exec(text);
-  if (factory) {
-    return { kind: 'factory', factory: factory[1], confidence: 'medium', via: 'factory-call' };
+  // 2. No instantiation inside: framework primitives are opaque.
+  const call = readCall(text);
+  if (call) {
+    const name = lastSegment(call.name);
+    if (Array.isArray(opaqueWrappers) && opaqueWrappers.includes(name)) {
+      return { kind: 'opaque', wrapper: call.name, reason: 'framework-opaque' };
+    }
+    // 3. Everything else is a factory call.
+    return { kind: 'factory', factory: call.name, confidence: 'medium', via: 'factory-call' };
   }
 
   return { kind: 'unknown', reason: 'not-a-receiver-expression' };

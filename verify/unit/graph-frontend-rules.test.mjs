@@ -45,7 +45,24 @@ test('receiver rules cover wrapped / unwrapped / factory / ambiguous / unresolve
     const wrappedUnlisted = parseBindingExpression('customWrap(new SingletonApi())', { wrapperNames: [] });
     assert.equal(wrappedUnlisted.confidence, 'medium');
     assert.equal(wrappedUnlisted.via, 'wrapper-unlisted');
-    for (const opaque of ['reactive(new SingletonApi())', 'ref<SingletonApi>()', 'defineStore("x", {})']) {
+    for (const wrapped of [
+      'reactive(new SingletonApi())',
+      'ref(new SingletonApi())',
+      'markRaw(readonly(new SingletonApi()))',
+    ]) {
+      const parsed = parseBindingExpression(wrapped);
+      assert.equal(parsed.typeName, 'SingletonApi', wrapped);
+      assert.equal(parsed.confidence, 'high', wrapped);
+      assert.equal(parsed.via, 'transparent-wrapper', wrapped);
+    }
+    for (const opaque of [
+      'ref(null)',
+      'ref<SingletonApi>()',
+      'computed(() => value)',
+      'defineStore("x", {})',
+      'createPinia()',
+      'storeToRefs(store)',
+    ]) {
       const parsed = parseBindingExpression(opaque);
       assert.equal(parsed.kind, 'opaque', opaque);
       assert.equal(parsed.reason, 'framework-opaque');
@@ -96,7 +113,8 @@ export class SingletonApi {
 }
 export const api = new SingletonApi()
 export const wrappedHigh = wrapApi(new SingletonApi())
-export const opaqueReactive = reactive(new SingletonApi())
+export const wrappedFramework = reactive(new SingletonApi())
+export const opaqueComputed = computed(() => 1)
 export function getApi() { return null }
 export function createSingleton(): SingletonApi { return new SingletonApi() }
 export class AmbiguousApi {
@@ -143,10 +161,16 @@ import { ambiguous } from '@/api/singleton'
 function load() { return ambiguous.pick() }
 </script>
 `);
+  await write(frontend, 'src/views/singleton-framework-wrapper.vue', `<template><div /></template>
+<script setup>
+import { wrappedFramework } from '@/api/singleton'
+function load() { return wrappedFramework.list() }
+</script>
+`);
   await write(frontend, 'src/views/singleton-opaque.vue', `<template><div /></template>
 <script setup>
-import { opaqueReactive } from '@/api/singleton'
-function load() { return opaqueReactive.list() }
+import { opaqueComputed } from '@/api/singleton'
+function load() { return opaqueComputed.value?.list() }
 </script>
 `);
   await write(frontend, 'src/views/singleton-unknown.vue', `<template><div /></template>
@@ -228,6 +252,7 @@ function load() { return api.list() }
   assert.ok(directB);
   assert.equal(directB.confidence, 'high');
   assert.equal(edge('singleton-wrapped.vue#load', 'singleton.ts#list').confidence, 'high');
+  assert.equal(edge('singleton-framework-wrapper.vue#load', 'singleton.ts#list').confidence, 'high');
   assert.equal(edge('named-wrapped.vue#load', 'named.ts#list').confidence, 'medium');
   assert.equal(edge('singleton-factory.vue#load', 'singleton.ts#list').confidence, 'medium');
   assert.equal(edge('named-factory.vue#load', 'named.ts#list').confidence, 'medium');
