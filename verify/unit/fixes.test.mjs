@@ -10,6 +10,7 @@ import {
   inspectMissingMethods,
   mergeExtractedFixes,
   normalizeFixList,
+  previewFixFromTexts,
 } from '../../src/core/fixes.mjs';
 
 const TMP = tempDir('fixes-test');
@@ -398,4 +399,41 @@ test('preview rejects sensitive and build output targets', async (t) => {
   }, roots(dirs));
   assert.equal(build.preview.status, 'error');
   assert.match(build.preview.message, /构建产物目录/);
+});
+
+test('normalizes CRLF fixes and keeps a minimal diff', async (t) => {
+  const dirs = await fixture(t);
+  await writeFile(path.join(dirs.backend, 'LineEnd.java'), 'line1\nline2\nline3\n', 'utf8');
+  const fix = await buildFixPreview({
+    summary: '改一行',
+    root: 'backend',
+    file: 'LineEnd.java',
+    search: 'line1\r\nline2\r\nline3',
+    replace: 'line1\r\nline2 changed\r\nline3',
+    risk: 'low',
+  }, roots(dirs));
+  assert.equal(fix.preview.status, 'ready');
+  const lines = fix.preview.patch.split('\n');
+  assert.ok(lines.includes('-line2'));
+  assert.ok(lines.includes('+line2 changed'));
+  assert.ok(!lines.includes('-line1'));
+  assert.ok(!lines.includes('+line1'));
+});
+
+test('large full-file edits still show only changed lines in history diff', async () => {
+  const original = Array.from({ length: 800 }, (_, index) => `line ${index + 1}`).join('\n');
+  const updated = original.replace('line 400', 'line 400 changed');
+  const fix = previewFixFromTexts({
+    summary: '修改文件：big.txt',
+    kind: 'edit',
+    file: 'big.txt',
+    search: original,
+    replace: updated,
+  }, original, updated);
+  assert.equal(fix.preview.status, 'ready');
+  const lines = fix.preview.patch.split('\n');
+  const deletions = lines.filter((line) => line.startsWith('-') && !line.startsWith('---'));
+  const additions = lines.filter((line) => line.startsWith('+') && !line.startsWith('+++'));
+  assert.deepEqual(deletions, ['-line 400']);
+  assert.deepEqual(additions, ['+line 400 changed']);
 });

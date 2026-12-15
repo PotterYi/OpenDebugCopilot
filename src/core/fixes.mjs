@@ -14,7 +14,9 @@ function clean(value, max = 1000) {
 }
 
 function cleanBlock(value) {
-  return typeof value === 'string' ? value.slice(0, MAX_SEARCH_BYTES) : '';
+  return typeof value === 'string'
+    ? value.replace(/\r\n?/g, '\n').slice(0, MAX_SEARCH_BYTES)
+    : '';
 }
 
 // Logger calls such as log.info(...) / logger.warn(...). The word boundary
@@ -530,69 +532,139 @@ function countOccurrences(text, needle) {
 }
 
 function splitLines(text) {
-  return text === '' ? [] : text.split('\n');
+  const value = String(text ?? '').replace(/\r\n?/g, '\n');
+  return value === '' ? [] : value.split('\n');
 }
 
-function diffLines(oldLines, newLines) {
-  if (oldLines.length * newLines.length > 200_000) {
-    return [
-      ...oldLines.map((line) => ({ type: '-', line })),
-      ...newLines.map((line) => ({ type: '+', line })),
-    ];
-  }
-  const rows = oldLines.length + 1;
-  const cols = newLines.length + 1;
-  const dp = Array.from({ length: rows }, () => new Array(cols).fill(0));
-  for (let i = 1; i < rows; i += 1) {
-    for (let j = 1; j < cols; j += 1) {
-      dp[i][j] = oldLines[i - 1] === newLines[j - 1]
-        ? dp[i - 1][j - 1] + 1
-        : Math.max(dp[i - 1][j], dp[i][j - 1]);
-    }
-  }
-  const ops = [];
-  let i = oldLines.length;
-  let j = newLines.length;
-  while (i > 0 && j > 0) {
-    if (oldLines[i - 1] === newLines[j - 1]) {
-      ops.push({ type: ' ', line: oldLines[i - 1] });
-      i -= 1;
-      j -= 1;
-    } else if (dp[i - 1][j] >= dp[i][j - 1]) {
-      ops.push({ type: '-', line: oldLines[i - 1] });
-      i -= 1;
-    } else {
-      ops.push({ type: '+', line: newLines[j - 1] });
-      j -= 1;
-    }
-  }
-  while (i > 0) {
-    ops.push({ type: '-', line: oldLines[i - 1] });
-    i -= 1;
-  }
-  while (j > 0) {
-    ops.push({ type: '+', line: newLines[j - 1] });
-    j -= 1;
-  }
-  const reversed = ops.reverse();
+function normalizeDiffOps(ops) {
   // Keep a conventional diff shape: deletions before additions within a change block.
   const normalized = [];
   let index = 0;
-  while (index < reversed.length) {
-    if (reversed[index].type === ' ') {
-      normalized.push(reversed[index]);
+  while (index < ops.length) {
+    if (ops[index].type === ' ') {
+      normalized.push(ops[index]);
       index += 1;
       continue;
     }
     const deletions = [];
     const additions = [];
-    while (index < reversed.length && reversed[index].type !== ' ') {
-      (reversed[index].type === '-' ? deletions : additions).push(reversed[index]);
+    while (index < ops.length && ops[index].type !== ' ') {
+      (ops[index].type === '-' ? deletions : additions).push(ops[index]);
       index += 1;
     }
     normalized.push(...deletions, ...additions);
   }
   return normalized;
+}
+
+function myersDiff(oldLines, newLines) {
+  const n = oldLines.length;
+  const m = newLines.length;
+  const max = n + m;
+  const offset = max;
+  const v = new Int32Array(2 * max + 1);
+  const trace = [];
+  for (let d = 0; d <= max; d += 1) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x;
+      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+        x = v[offset + k + 1];
+      } else {
+        x = v[offset + k - 1] + 1;
+      }
+      let y = x - k;
+      while (x < n && y < m && oldLines[x] === newLines[y]) {
+        x += 1;
+        y += 1;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        const ops = [];
+        let cx = n;
+        let cy = m;
+        for (let depth = d; depth > 0; depth -= 1) {
+          const prev = trace[depth];
+          const ck = cx - cy;
+          let prevK;
+          if (ck === -depth || (ck !== -depth && prev[offset + ck - 1] < prev[offset + ck + 1])) {
+            prevK = ck + 1;
+          } else {
+            prevK = ck - 1;
+          }
+          const prevX = prev[offset + prevK];
+          const prevY = prevX - prevK;
+          while (cx > prevX && cy > prevY) {
+            ops.push({ type: ' ', line: oldLines[cx - 1] });
+            cx -= 1;
+            cy -= 1;
+          }
+          if (cx === prevX) {
+            ops.push({ type: '+', line: newLines[cy - 1] });
+            cy -= 1;
+          } else {
+            ops.push({ type: '-', line: oldLines[cx - 1] });
+            cx -= 1;
+          }
+        }
+        while (cx > 0 && cy > 0 && oldLines[cx - 1] === newLines[cy - 1]) {
+          ops.push({ type: ' ', line: oldLines[cx - 1] });
+          cx -= 1;
+          cy -= 1;
+        }
+        while (cx > 0) {
+          ops.push({ type: '-', line: oldLines[cx - 1] });
+          cx -= 1;
+        }
+        while (cy > 0) {
+          ops.push({ type: '+', line: newLines[cy - 1] });
+          cy -= 1;
+        }
+        return ops.reverse();
+      }
+    }
+  }
+  return [
+    ...oldLines.map((line) => ({ type: '-', line })),
+    ...newLines.map((line) => ({ type: '+', line })),
+  ];
+}
+
+function diffLines(oldLines, newLines) {
+  if (oldLines.length === 0) return newLines.map((line) => ({ type: '+', line }));
+  if (newLines.length === 0) return oldLines.map((line) => ({ type: '-', line }));
+
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix
+    && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) {
+    suffix += 1;
+  }
+  const oldMiddle = oldLines.slice(prefix, oldLines.length - suffix);
+  const newMiddle = newLines.slice(prefix, newLines.length - suffix);
+
+  const ops = [];
+  for (let index = 0; index < prefix; index += 1) ops.push({ type: ' ', line: oldLines[index] });
+  if (oldMiddle.length === 0) {
+    for (const line of newMiddle) ops.push({ type: '+', line });
+  } else if (newMiddle.length === 0) {
+    for (const line of oldMiddle) ops.push({ type: '-', line });
+  } else if (oldMiddle.length + newMiddle.length > 4000) {
+    // Extreme full-file rewrites: keep a bounded diff instead of allocating a
+    // huge edit graph. Prefix/suffix trimming already keeps normal large files
+    // on the Myers path.
+    for (const line of oldMiddle) ops.push({ type: '-', line });
+    for (const line of newMiddle) ops.push({ type: '+', line });
+  } else {
+    ops.push(...myersDiff(oldMiddle, newMiddle));
+  }
+  for (let index = oldLines.length - suffix; index < oldLines.length; index += 1) {
+    ops.push({ type: ' ', line: oldLines[index] });
+  }
+  return normalizeDiffOps(ops);
 }
 
 function buildPatch({ file, line, search, replace, text }) {
