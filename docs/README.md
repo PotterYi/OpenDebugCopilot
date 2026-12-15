@@ -4,8 +4,8 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.50 |
-| 更新日期 | 2026-12-02 |
+| 文档版本 | v1.51 |
+| 更新日期 | 2026-12-15 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
 > 本索引是文档集的唯一入口。任何文档超过 500 行都必须拆分并在此登记；
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.51 | 2026-12-15 | 项目记忆收窄：停止自动把“已排除假设”写入项目记忆，自动沉淀仅保留日志格式/环境等跨诊断稳定事实；旧版 previous-run/excluded-hypothesis 记录不再注入 prompt，人工 user 笔记与置顶仍可注入；当次排除假设只留在本次 result/report；更新记忆/捕获诊断测试、docs/02/03/05。 |
 | v1.50 | 2026-12-02 | 诊断入口图谱预查：请求/元素/Java 堆栈先由程序自动查询一次入口链路，仅高置信命中写入 `evidence.graph.preQuery` 和 `evidence.graphBrief`，链路 ≤8 步、入口 ≤2 条；未命中只写 `performed:false+reason`，不注入大结果。新增 `graph-prequery` 进度与 run.log 记录，便于 A/B 对比工具序列/轮次；新增 3 个预查用例，全量 484 个测试通过。详见 15 |
 | v1.49 | 2026-12-02 | 前端接收者规则重构：主索引按“接收者绑定 → 类型 → 方法”解析，支持直接 new / 自定义透明封装 / 工厂返回；接收者判定固定为“先剥透明封装中的实例化 → 再判 opaque → 最后工厂”，`reactive(new T())`/`ref(new T())`/`markRaw(readonly(new T()))` 解出类型且 high，`ref(null)`/`ref<T>()`/`computed`/`defineStore` 才 opaque，跨 `.ts/.tsx/.vue` 生效；同名多候选标 ambiguous 不连边；测试文件不参与索引；工厂解不出区分 external / project-unindexed / factory-no-return；Vue 规则包独立处理 template ref+defineExpose、嵌套 slot 配平扫描和 props 回调；prop-callback 移到查询期按当前页面补跳，合成函数显示 `CustomTable :loader`；元素 apiMethod 取第一个 request 方法；trace_symbol 文件命中后跳过全图同名兜底；全量 481 个测试通过。详见 15 |
 | v1.48 | 2026-11-30 | 图谱 overlay 身份修复：迁移/合并按文件+种类+去行号名字判重，行号漂移不再被当成 Agent 增量；旧重复 overlay 合并后自动清理；图谱版本升到 4。全量 476 个测试通过 |

@@ -230,5 +230,5 @@ test('injects and saves project memory during capture diagnosis', async (t) => {
   assert.equal(result.meta.memory.used.length, 1);
   assert.equal(result.meta.memory.candidatesSaved, savedCandidates.length);
   assert.ok(savedCandidates.some((note) => note.kind === 'log-format'));
-  assert.ok(savedCandidates.some((note) => note.kind === 'excluded-hypothesis'));
+  assert.ok(!savedCandidates.some((note) => note.kind === 'excluded-hypothesis'));
 });

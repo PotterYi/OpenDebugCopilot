@@ -142,9 +142,17 @@ function noteSort(a, b) {
   return (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0);
 }
 
-/** Pick a small, deterministic memory set for one prompt. */
+/**
+ * Pick a small, deterministic memory set for one prompt. Legacy automatic
+ * "excluded hypothesis" notes are scenario-specific and are no longer injected;
+ * user-authored notes (even with the same kind) remain eligible.
+ */
 export function selectPromptNotes(notes = []) {
-  const ordered = (Array.isArray(notes) ? notes : []).filter((note) => note?.text).slice().sort(noteSort);
+  const ordered = (Array.isArray(notes) ? notes : [])
+    .filter((note) => note?.text)
+    .filter((note) => !(note.kind === 'excluded-hypothesis' && note.source !== 'user'))
+    .slice()
+    .sort(noteSort);
   const selected = [];
   let chars = 0;
   for (const note of ordered) {
@@ -167,9 +175,9 @@ export function memoryPromptLines(notes = []) {
 }
 
 /**
- * Deterministic facts worth remembering after a run. Model conclusions are not
- * saved automatically; rejected hypotheses are only stored when the run is
- * complete and the disclosure gate passed.
+ * Deterministic, cross-diagnosis facts worth remembering after a run. Model
+ * conclusions and "excluded hypotheses" are scenario-specific and intentionally
+ * stay in that run's result/report only.
  */
 export function buildMemoryCandidates(result = {}) {
   const candidates = [];
@@ -180,19 +188,6 @@ export function buildMemoryCandidates(result = {}) {
       source: 'tool',
       text: `日志格式：${parser}${result.logs?.parserFallback ? '（解析器自动降级）' : ''}`,
       tags: ['log-parser', parser],
-    });
-  }
-  if (result.meta?.incomplete) return candidates;
-  const disclosure = (result.gates?.checks ?? []).find((check) => check.name === 'hypothesis-disclosure');
-  if (disclosure && disclosure.ok === false) return candidates;
-  for (const item of (result.agent?.rejectedHypotheses ?? []).slice(0, 3)) {
-    if (!item?.hypothesis || !item?.reason) continue;
-    candidates.push({
-      kind: 'excluded-hypothesis',
-      source: 'previous-run',
-      text: `已排除：${item.hypothesis}；理由：${item.reason}`,
-      runId: result.meta?.runId ?? null,
-      tags: ['excluded-hypothesis'],
     });
   }
   return candidates;

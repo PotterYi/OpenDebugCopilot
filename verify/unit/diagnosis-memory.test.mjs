@@ -83,13 +83,15 @@ test('selects prompts by pin/source/recency and labels sources', async (t) => {
     { kind: 'excluded-hypothesis', source: 'previous-run', text: '已排除：旧假设', runId: 'run-2' },
   ]);
   await store.addNote(identity, { kind: 'environment', text: '部署环境 profile=prod', pinned: true });
+  await store.addNote(identity, { kind: 'excluded-hypothesis', text: '人工经验：旧假设不适用于当前入口' });
   const project = await store.getProject(identity);
   const selected = selectPromptNotes(project.notes);
   assert.equal(selected[0].pinned, true);
   const lines = memoryPromptLines(selected);
   assert.match(lines[0], /\[项目笔记 \|/);
   assert.ok(lines.some((line) => line.includes('[工具积累 |')));
-  assert.ok(lines.some((line) => line.includes('[历史诊断 |')));
+  assert.ok(!lines.some((line) => line.includes('[历史诊断 |')));
+  assert.ok(lines.some((line) => line.includes('人工经验：旧假设不适用于当前入口')));
 
   const prompt = buildPrompt('下单失败', {
     symptom: { question: '下单失败' },
@@ -118,10 +120,11 @@ test('builds only safe automatic candidates', () => {
     agent: { rejectedHypotheses: [{ hypothesis: '缓存未命中', reason: '日志显示命中' }] },
   };
   const candidates = buildMemoryCandidates(complete);
-  assert.equal(candidates.length, 2);
+  assert.equal(candidates.length, 1);
   assert.equal(candidates[0].kind, 'log-format');
-  assert.equal(candidates[1].source, 'previous-run');
+  assert.equal(candidates.some((note) => note.kind === 'excluded-hypothesis'), false);
 
   const incomplete = { ...complete, meta: { runId: 'run-2', incomplete: true } };
   assert.equal(buildMemoryCandidates(incomplete).length, 1);
+  assert.equal(buildMemoryCandidates(incomplete)[0].kind, 'log-format');
 });
