@@ -6,6 +6,7 @@ import { DEFAULT_IGNORED_DIRS, isSensitivePath, resolveWithinRoot } from '../cor
 import { MAX_TOTAL_ITEMS } from '../core/list-result.mjs';
 import { MAX_FILE_BYTES, scanFiles } from './source-scan.mjs';
 import { decodeTextBuffer } from '../core/text-decode.mjs';
+import { findSourceSymbols } from './symbol-read.mjs';
 
 const SOURCE_EXTS = new Set([
   '.java', '.kt', '.scala', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
@@ -117,6 +118,66 @@ async function readFileRange(file, root, startLine, endLine, maxLines) {
   };
 }
 
+async function readSymbolFromFile(file, root, method, { maxCandidates = 20, maxSymbolLines = 1000 } = {}) {
+  const info = await stat(file);
+  const relativePath = path.relative(root, file).split(path.sep).join('/');
+  if (info.size > MAX_FILE_BYTES) {
+    return { found: false, reason: 'file-too-large', path: file, relativePath, bytes: info.size };
+  }
+  const text = decodeTextBuffer(await readFile(file)).text;
+  const parsed = findSourceSymbols(text, { file, method });
+  if (!parsed.supported) {
+    return {
+      found: false,
+      reason: 'symbol-unsupported',
+      path: file,
+      relativePath,
+      method,
+      language: parsed.language,
+      hint: '该文件类型暂不支持按符号读取，请改用 target + startLine/endLine。',
+    };
+  }
+  const matches = parsed.matches ?? [];
+  if (matches.length === 0) {
+    return { found: false, reason: 'method-not-found', path: file, relativePath, method, candidates: [] };
+  }
+  if (matches.length > 1) {
+    return {
+      found: false,
+      reason: 'ambiguous-method',
+      path: file,
+      relativePath,
+      method,
+      candidates: matches.slice(0, maxCandidates).map((item) => ({
+        signature: item.signature,
+        startLine: item.startLine,
+        endLine: item.endLine,
+        hasBody: item.hasBody,
+        className: item.className ?? null,
+      })),
+    };
+  }
+  const match = matches[0];
+  const lines = text.split(/\r?\n/);
+  const from = Math.min(lines.length, Math.max(1, match.startLine));
+  const to = Math.min(lines.length, Math.max(from, match.endLine));
+  const clipped = Math.min(to, from + maxSymbolLines - 1);
+  return {
+    found: true,
+    path: file,
+    relativePath,
+    className: match.className ?? null,
+    method: match.name,
+    signature: match.signature,
+    startLine: from,
+    endLine: to,
+    totalLines: lines.length,
+    hasBody: Boolean(match.hasBody),
+    content: lines.slice(from - 1, clipped).join('\n'),
+    truncated: clipped < to,
+  };
+}
+
 /**
  * Read source or config by path, or source by class name.
  * Class names never guess: ambiguous same-name files are returned as candidates.
@@ -124,6 +185,7 @@ async function readFileRange(file, root, startLine, endLine, maxLines) {
 export async function readSource({
   sourceRoot,
   target,
+  method = null,
   startLine,
   endLine,
   maxLines = 200,
@@ -136,9 +198,24 @@ export async function readSource({
     throw new AppError('SOURCE_TARGET_REQUIRED', 'read_source requires a target (path or class name)', { exitCode: 2 });
   }
   const root = path.resolve(sourceRoot);
+  let targetText = target;
+  let methodName = typeof method === 'string' ? method.trim() : '';
+  if (!methodName && targetText.includes('#')) {
+    const hashIndex = targetText.lastIndexOf('#');
+    const after = targetText.slice(hashIndex + 1).trim();
+    if (after) {
+      methodName = after;
+      targetText = targetText.slice(0, hashIndex);
+    }
+  }
+  const readResolved = (file) => (
+    methodName
+      ? readSymbolFromFile(file, root, methodName, { maxCandidates })
+      : readFileRange(file, root, startLine, endLine, maxLines)
+  );
 
-  if (looksLikePath(target)) {
-    const basename = path.basename(target);
+  if (looksLikePath(targetText)) {
+    const basename = path.basename(targetText);
     if (!isReadableFileType(basename)) {
       throw new AppError('SOURCE_FILE_TYPE_UNSUPPORTED', `read_source does not read this file type; ${UNREADABLE_TYPES}`, {
         exitCode: 2,
@@ -146,17 +223,17 @@ export async function readSource({
     }
     let resolved = null;
     try {
-      resolved = await resolveWithinRoot(root, target, { requireFile: true });
+      resolved = await resolveWithinRoot(root, targetText, { requireFile: true });
     } catch (error) {
       if (error?.code !== 'PATH_NOT_FOUND' && error?.code !== 'PATH_NOT_FILE') throw error;
     }
-    if (resolved) return readFileRange(resolved.absolute, root, startLine, endLine, maxLines);
+    if (resolved) return readResolved(resolved.absolute);
 
     const simple = path.basename(basename, path.extname(basename));
     const files = (await walkSourceFiles(root)).filter(
       (file) => path.basename(file) === basename || path.basename(file, path.extname(file)) === simple,
     );
-    if (files.length === 1) return readFileRange(files[0], root, startLine, endLine, maxLines);
+    if (files.length === 1) return readResolved(files[0]);
     return {
       found: false,
       reason: files.length === 0 ? 'not-found' : 'ambiguous',
@@ -166,7 +243,7 @@ export async function readSource({
     };
   }
 
-  const segments = target.split('.').filter(Boolean);
+  const segments = targetText.split('.').filter(Boolean);
   const simpleName = segments[segments.length - 1];
   const packagePath = segments.slice(0, -1).join('/');
   const files = (await walkSourceFiles(root, { includeConfig: false })).filter(
@@ -189,7 +266,7 @@ export async function readSource({
       })),
     };
   }
-  return readFileRange(top[0].file, root, startLine, endLine, maxLines);
+  return readResolved(top[0].file);
 }
 
 export function validateRegexPattern(source) {

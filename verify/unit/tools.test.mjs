@@ -52,6 +52,12 @@ test('tools query logs, threads, source and search', async (t) => {
   assert.equal(source.found, true);
   assert.match(source.content, /IllegalArgumentException/);
 
+  const method = await tools.read_source({ target: 'com.demo.OrderService', method: 'create' });
+  assert.equal(method.found, true);
+  assert.equal(method.signature, 'create(Order)');
+  assert.match(method.content, /IllegalArgumentException/);
+  assert.doesNotMatch(method.content, /^package com\.demo;/m);
+
   const found = await tools.search_source({ keyword: 'IllegalArgumentException' });
   assert.ok(found.matches.length >= 1);
 });

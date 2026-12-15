@@ -38,6 +38,8 @@ const FS_USAGE = [
   'list_dir({ root: "backend", path: "." })',
   'stat_file({ root: "backend", path: "pom.xml" })',
   'read_source({ target: "src/main/java/.../OrderService.java" })',
+  'read_source({ target: "com.demo.OrderService", method: "create" })',
+  'read_source({ target: "OrderService.java#create" })',
   'read_source({ target: "pom.xml" })',
   'search_source({ keyword: "server.port" })',
 ];

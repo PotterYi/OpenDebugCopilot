@@ -82,11 +82,12 @@ export function toolSpecs({ databases = [], runCommand = null, graph = null } = 
     },
     {
       name: 'read_source',
-      description: 'Read source by file path or fully-qualified class name, or read a config file directly by path (pom.xml, application-*.yml, .properties, .json, .gradle, Dockerfile, etc.). Use root=frontend for frontend source, or root=extra with extraRoot=<id> for an authorized additional backend root. Ambiguous class names return candidates instead of guessing; paths outside the root and sensitive files are rejected.',
+      description: 'Read source by file path or fully-qualified class name, or read a config file directly by path (pom.xml, application-*.yml, .properties, .json, .gradle, Dockerfile, etc.). For a known method/function, pass method (or target "Class#method" / "path#method") to return only that method body with exact startLine/endLine instead of guessing line numbers; this is preferred for token efficiency. Use root=frontend for frontend source, or root=extra with extraRoot=<id> for an authorized additional backend root. Ambiguous class/method names return candidates instead of guessing; paths outside the root and sensitive files are rejected.',
       input_schema: {
         type: 'object',
         properties: {
           target: { type: 'string' },
+          method: { type: 'string', description: 'Method/function name, optionally with parameter types, e.g. "list" or "list(String)"' },
           root: { enum: ['backend', 'frontend', 'extra'] },
           extraRoot: { type: 'string' },
           startLine: { type: 'integer', minimum: 1 },
@@ -844,6 +845,7 @@ export function createTools({
       const result = await readSource({
         sourceRoot: pickRoot(args.root, args.extraRoot),
         target: args.target,
+        method: args.method,
         startLine: args.startLine,
         endLine: args.endLine,
       });
