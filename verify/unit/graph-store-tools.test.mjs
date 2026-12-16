@@ -145,7 +145,8 @@ test('exposes graph tools only when a graph is available and returns compact cha
 
   const endpoints = await tools.tools.find_endpoints({ method: 'GET', path: '/system/user/list' });
   assert.equal(endpoints.count, 1);
-  assert.equal(endpoints.nodes[endpoints.items[0].handler.h].n, 'com.demo.UserController#list');
+  assert.equal(endpoints.items[0].handler.name, 'com.demo.UserController#list');
+  assert.ok(Array.isArray(endpoints.items[0].readPlan));
 
   const traced = await tools.tools.trace_symbol({ className: 'UserController', method: 'list' });
   assert.equal(traced.found, true);

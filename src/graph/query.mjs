@@ -155,12 +155,89 @@ function compactEdge(edge) {
   };
 }
 
+const READ_PLAN_MAX = 12;
+const READ_PLAN_KINDS = new Set(['method', 'function', 'sql']);
+
+function readPlanRole(node) {
+  if (node?.kind === 'sql') return 'sql';
+  if (node?.kind === 'function') return 'frontend';
+  if (node?.kind === 'method') {
+    const stereotype = String(node.meta?.stereotype ?? '').toLowerCase();
+    if (stereotype === 'controller') return 'controller';
+    if (stereotype === 'service') return 'service';
+    if (stereotype === 'mapper' || stereotype === 'repository') return 'mapper';
+    return 'method';
+  }
+  return node?.kind ?? 'node';
+}
+
+/**
+ * Ordered read list for the agent: controller -> service/impl -> mapper -> sql.
+ * Keeps `nodeId` (not `id`/`kind`) so compressGraphToolResult does not replace
+ * the whole entry with a node handle.
+ */
+function buildReadPlan(nodes = [], { max = READ_PLAN_MAX } = {}) {
+  const items = [];
+  const seen = new Set();
+  let truncated = false;
+  for (const node of nodes) {
+    if (!node || !READ_PLAN_KINDS.has(node.kind) || !node.file) continue;
+    const startLine = Number(node.meta?.startLine ?? node.line);
+    if (!Number.isFinite(startLine) || startLine <= 0) continue;
+    let endLine = Number(node.meta?.endLine);
+    if (!Number.isFinite(endLine) || endLine < startLine) endLine = null;
+    const key = `${node.id ?? ''}|${node.file}|${startLine}|${endLine ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (items.length >= max) {
+      truncated = true;
+      break;
+    }
+    const item = {
+      role: readPlanRole(node),
+      nodeId: node.id ?? null,
+      name: node.name ?? null,
+      file: node.file,
+      line: Number(node.line) || startLine,
+      startLine,
+      endLine,
+    };
+    if (node.kind === 'sql') {
+      if (node.meta?.statementId) item.statementId = node.meta.statementId;
+      if (node.meta?.statementType) item.statementType = node.meta.statementType;
+    } else if (node.meta?.signature) {
+      item.signature = node.meta.signature;
+      const name = String(node.name ?? '');
+      if (name.includes('#')) item.method = name.split('#').pop();
+    }
+    items.push(item);
+  }
+  return {
+    items: items.map((item, index) => ({ order: index + 1, ...item })),
+    truncated,
+  };
+}
+
+function handlerBrief(handler) {
+  if (!handler) return null;
+  return {
+    id: handler.id,
+    name: handler.name,
+    file: handler.file,
+    line: handler.line,
+    ...(Number.isFinite(Number(handler.meta?.startLine)) ? { startLine: Number(handler.meta.startLine) } : {}),
+    ...(Number.isFinite(Number(handler.meta?.endLine)) ? { endLine: Number(handler.meta.endLine) } : {}),
+    ...(handler.meta?.signature ? { signature: handler.meta.signature } : {}),
+  };
+}
+
 function endpointShape(index, node) {
   const incoming = index.incoming.get(node.id) ?? [];
   const outgoing = index.outgoing.get(node.id) ?? [];
   const handlerEdge = outgoing.find((edge) => edge.kind === 'handled-by');
   const handler = handlerEdge ? index.nodesById.get(handlerEdge.to) : null;
   const chain = handler ? forwardChain(index, handler.id) : [];
+  const readPlan = buildReadPlan([handler, ...chain.map((step) => step.node)]);
   const callers = incoming
     .filter((edge) => edge.kind === 'http-calls')
     .map((edge) => {
@@ -170,7 +247,17 @@ function endpointShape(index, node) {
         .filter((item) => item.kind === 'calls')
         .map((item) => {
           const fn = index.nodesById.get(item.from);
-          return fn ? { id: fn.id, name: fn.name, file: fn.file, line: fn.line, kind: fn.kind } : null;
+          if (!fn) return null;
+          return {
+            id: fn.id,
+            name: fn.name,
+            file: fn.file,
+            line: fn.line,
+            kind: fn.kind,
+            ...(Number.isFinite(Number(fn.meta?.startLine)) ? { startLine: Number(fn.meta.startLine) } : {}),
+            ...(Number.isFinite(Number(fn.meta?.endLine)) ? { endLine: Number(fn.meta.endLine) } : {}),
+            ...(fn.meta?.signature ? { signature: fn.meta.signature } : {}),
+          };
         })
         .filter(Boolean)
         .slice(0, 5);
@@ -192,14 +279,14 @@ function endpointShape(index, node) {
     method: node.meta?.http ?? node.name.split(' ')[0] ?? 'ANY',
     path: node.meta?.path ?? node.name.split(' ').slice(1).join(' '),
     controller: node.meta?.controller ?? null,
-    handler: handler
-      ? { id: handler.id, name: handler.name, file: handler.file, line: handler.line }
-      : null,
+    handler: handlerBrief(handler),
     file: node.file ?? null,
     line: node.line ?? null,
     frontendCallers: callers,
     chain,
     chainTruncated: Boolean(chain.truncated),
+    readPlan: readPlan.items,
+    ...(readPlan.truncated ? { readPlanTruncated: true } : {}),
   };
 }
 
@@ -207,6 +294,7 @@ function entryShape(index, node) {
   const handlerEdge = (index.outgoing.get(node.id) ?? []).find((edge) => edge.kind === 'handled-by');
   const handler = handlerEdge ? index.nodesById.get(handlerEdge.to) : null;
   const chain = handler ? forwardChain(index, handler.id) : [];
+  const readPlan = buildReadPlan([handler, ...chain.map((step) => step.node)]);
   return {
     id: node.id,
     protocol: node.meta?.protocol ?? 'rpc',
@@ -219,14 +307,14 @@ function entryShape(index, node) {
     method: node.meta?.operation ?? null,
     path: null,
     controller: node.meta?.service ?? null,
-    handler: handler
-      ? { id: handler.id, name: handler.name, file: handler.file, line: handler.line }
-      : null,
+    handler: handlerBrief(handler),
     file: node.file ?? null,
     line: node.line ?? null,
     frontendCallers: [],
     chain,
     chainTruncated: Boolean(chain.truncated),
+    readPlan: readPlan.items,
+    ...(readPlan.truncated ? { readPlanTruncated: true } : {}),
   };
 }
 
@@ -555,6 +643,7 @@ function stackFrameResult(index, frame, { maxChain = 8 } = {}) {
   const tables = forward
     .filter((item) => item.node.kind === 'table')
     .map((item) => ({ name: item.node.name, via: item.edge.kind, file: item.node.file ?? item.edge.file ?? null }));
+  const readPlan = buildReadPlan([node, ...forward.map((step) => step.node)]);
   return {
     ...frame,
     matched: true,
@@ -565,6 +654,8 @@ function stackFrameResult(index, frame, { maxChain = 8 } = {}) {
     forward: forward.slice(0, maxChain),
     forwardTruncated: Boolean(forward.truncated) || forward.length > maxChain,
     tables,
+    readPlan: readPlan.items,
+    ...(readPlan.truncated ? { readPlanTruncated: true } : {}),
   };
 }
 
@@ -608,6 +699,7 @@ export function traceSymbol(graph, { file = null, symbol = null, className = nul
     const tables = forward
       .filter((item) => item.node.kind === 'table')
       .map((item) => ({ name: item.node.name, via: item.edge.kind, file: item.node.file ?? item.edge.file ?? null }));
+    const readPlan = buildReadPlan([node, ...forward.map((step) => step.node)]);
     return {
       node: compactNode(node),
       endpoints,
@@ -615,6 +707,8 @@ export function traceSymbol(graph, { file = null, symbol = null, className = nul
       forward,
       forwardTruncated: Boolean(forward.truncated),
       tables,
+      readPlan: readPlan.items,
+      ...(readPlan.truncated ? { readPlanTruncated: true } : {}),
     };
   });
   const tracedFiles = new Set(capped.map((node) => node.file).filter(Boolean));

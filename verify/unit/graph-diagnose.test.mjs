@@ -110,6 +110,14 @@ test('first diagnosis auto-builds the graph and exposes graph tools', async (t) 
   const chain = endpoints.items[0].chain.map((item) => endpoints.nodes[item.node.h].k);
   assert.ok(chain.includes('sql'));
   assert.ok(chain.includes('table'));
+  const readPlan = endpoints.items[0].readPlan;
+  assert.ok(Array.isArray(readPlan) && readPlan.length >= 2);
+  assert.ok(readPlan[0].file && readPlan[0].startLine > 0);
+  assert.ok(readPlan[0].endLine >= readPlan[0].startLine);
+  assert.ok(readPlan.some((item) => item.role === 'sql' || item.role === 'mapper'));
+
+  const entries = await captured.tools.tools.find_entries({ path: '/prod-api/system/user/list' });
+  assert.ok(entries.items[0].readPlan?.length > 0);
 
   const secondProgress = [];
   const second = await runCaptureDiagnosis(observation(), {

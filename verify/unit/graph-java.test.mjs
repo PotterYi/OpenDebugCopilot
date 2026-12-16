@@ -100,11 +100,25 @@ public class UserController {
   const kinds = endpoints.items[0].chain.map((item) => item.node.kind);
   assert.deepEqual(kinds, ['method', 'method', 'method', 'sql', 'table']);
   assert.ok(endpoints.items[0].chain.some((item) => item.edge.kind === 'implements'));
+  const readPlan = endpoints.items[0].readPlan;
+  assert.deepEqual(readPlan.map((item) => item.role), ['controller', 'service', 'service', 'mapper', 'sql']);
+  assert.deepEqual(readPlan.map((item) => item.order), [1, 2, 3, 4, 5]);
+  assert.ok(readPlan[0].file.endsWith('UserController.java'));
+  assert.ok(readPlan[0].startLine > 0);
+  assert.ok(readPlan[0].endLine >= readPlan[0].startLine);
+  assert.equal(endpoints.items[0].handler.startLine, readPlan[0].startLine);
+  const sqlPlan = readPlan.find((item) => item.role === 'sql');
+  assert.ok(sqlPlan.file.endsWith('UserMapper.xml'));
+  assert.ok(sqlPlan.startLine > 0);
+  assert.ok(sqlPlan.endLine === null || sqlPlan.endLine >= sqlPlan.startLine);
+  assert.ok(sqlPlan.statementId);
 
   const traced = traceSymbol(graph, { className: 'UserController', method: 'list' });
   assert.equal(traced.found, true);
   assert.equal(traced.items.length, 1);
   assert.ok(traced.items[0].tables.some((item) => item.name === 'sys_user'));
+  assert.ok(traced.items[0].readPlan.some((item) => item.role === 'controller'));
+  assert.ok(traced.items[0].readPlan.some((item) => item.role === 'sql' || item.role === 'mapper'));
 
   const sql = findSql(graph, { table: 'sys_user' });
   assert.equal(sql.count, 1);

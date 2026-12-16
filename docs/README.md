@@ -4,8 +4,8 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.53 |
-| 更新日期 | 2026-12-15 |
+| 文档版本 | v1.54 |
+| 更新日期 | 2026-12-16 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
 > 本索引是文档集的唯一入口。任何文档超过 500 行都必须拆分并在此登记；
@@ -32,7 +32,7 @@
 | 12 | [12-M2验收清单.md](./12-M2验收清单.md) | 自动化验收结果、真实鼠标手工步骤与正向判据、已知限制、验收记录 | 70 |
 | 13 | [13-M2打包评估.md](./13-M2打包评估.md) | M2 打包结论、electron-builder 草案、体积/网络风险、M3 落地步骤 | 81 |
 | 14 | [14-RuoYi靶场部署.md](./14-RuoYi靶场部署.md) | 本地 RuoYi 靶场：选型、Docker/MySQL/Redis、前后端启动、DebugCopilot 配置、验证结果与注意事项 | 219 |
-| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱：模型、静态索引、缓存/overlay、身份判重、方法级链路、堆栈反查、前端接收者类型规则、Vue 规则包、查询期 prop 跳转、入口图谱预查、工具/UI、验证与限制 | 232 |
+| 15 | [15-代码图谱方案.md](./15-代码图谱方案.md) | 代码图谱：模型、静态索引、缓存/overlay、身份判重、方法级链路、堆栈反查、前端接收者类型规则、Vue 规则包、查询期 prop 跳转、入口图谱预查、readPlan、工具/UI、验证与限制 | 233 |
 
 ## 2. 按问题找文档
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.54 | 2026-12-16 | 图谱工具输出有序 `readPlan`：`find_entries`/`find_endpoints`/`trace_symbol`/入口预查按 controller→service→mapper→sql 给出 `role/nodeId/file/line/startLine/endLine/signature`，最多 12 条并标记截断；`handler` 与前端 `viaFunctions` 补齐起止行；使用 `nodeId` 避免压缩句柄吞掉计划条目；新增读取计划顺序与压缩保留断言。 |
 | v1.53 | 2026-12-15 | `read_source` 支持按符号读取：`target+method` 或 `Class#method` / `path#method` 返回方法体、签名与精确起止行；重载返回 `ambiguous-method` 候选并支持 `method("list(String)")` 签名消歧；Java/TS/JS/Vue/Go 等花括号扫描屏蔽字符串与注释，支持注解起始行、接口无方法体、Python 缩进；工具描述/引导更新；新增 4 个符号读取用例。 |
 | v1.52 | 2026-12-15 | 修复诊断历史 diff 全量删增：`fixes.mjs` 改用 Myers 最短编辑脚本 + 公共前后缀裁剪，取代 O(N*M) 表格与 200k 全量兜底；统一 search/replace CRLF 为 LF，避免仅换行差异导致整块 diff；新增 800 行单行修改与 CRLF 最小 diff 回归用例。 |
 | v1.51 | 2026-12-15 | 项目记忆收窄：停止自动把“已排除假设”写入项目记忆，自动沉淀仅保留日志格式/环境等跨诊断稳定事实；旧版 previous-run/excluded-hypothesis 记录不再注入 prompt，人工 user 笔记与置顶仍可注入；当次排除假设只留在本次 result/report；更新记忆/捕获诊断测试、docs/02/03/05。 |

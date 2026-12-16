@@ -55,7 +55,14 @@ function endpointPrequery(item, { startedAt, query }) {
   const rawChain = item.chain ?? [];
   const chain = compactChain(rawChain);
   const handler = item.handler
-    ? { name: item.handler.name, file: item.handler.file ?? null, line: item.handler.line ?? null }
+    ? {
+        name: item.handler.name,
+        file: item.handler.file ?? null,
+        line: item.handler.line ?? null,
+        ...(item.handler.startLine != null ? { startLine: item.handler.startLine } : {}),
+        ...(item.handler.endLine != null ? { endLine: item.handler.endLine } : {}),
+        ...(item.handler.signature ? { signature: item.handler.signature } : {}),
+      }
     : null;
   const frontendCallers = (item.frontendCallers ?? []).slice(0, MAX_CALLERS).map(compactCaller);
   const names = [
@@ -77,6 +84,7 @@ function endpointPrequery(item, { startedAt, query }) {
       match: item.match ?? null,
     },
     chain,
+    readPlan: (item.readPlan ?? []).slice(0, 8),
     frontendCallers,
     summary: limitSummary(names.join(' → ')),
     truncated: (item.chain?.length ?? 0) > MAX_CHAIN,
@@ -111,6 +119,7 @@ function stackPrequery(frame, { startedAt, query, stack }) {
       matchReason: frame.matchReason ?? null,
     },
     chain,
+    readPlan: (frame.readPlan ?? []).slice(0, 8),
     tables,
     endpoints,
     summary: limitSummary(names.join(' → ')),
