@@ -202,8 +202,23 @@ export function buildGraphPrequery(graph, {
     const path = normalizeRoutePath(request.url);
     const method = request.method ? String(request.method).toUpperCase() : null;
     const found = findEndpoints(graph, { method, path, limit });
-    attempts.push({ source: 'request', count: found.count });
-    const item = found.items.find((entry) => entry.match !== 'path-suffix' && entry.match !== 'keyword');
+    const direct = found.items.find((entry) => (
+      entry.match === 'exact-path'
+      || entry.match === 'proxy-prefix'
+      || entry.match === 'param-path'
+    ));
+    const uniqueSuffix = !direct && found.count === 1 && found.items[0]?.match === 'path-suffix'
+      ? found.items[0]
+      : null;
+    const item = direct ?? uniqueSuffix;
+    attempts.push({
+      source: 'request',
+      path,
+      method,
+      count: found.count,
+      matches: found.items.slice(0, 5).map((entry) => entry.match ?? null),
+      selected: item?.match ?? null,
+    });
     if (item) {
       return endpointPrequery(item, {
         startedAt,

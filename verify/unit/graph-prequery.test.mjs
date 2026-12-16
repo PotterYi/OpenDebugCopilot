@@ -117,3 +117,36 @@ test('pre-query reuses element graph candidates and stays explicit on misses', (
   assert.equal(miss.reason, 'no-graph-candidate');
   assert.equal(miss.unresolvedReceivers.length, 1);
 });
+
+test('allows a single path-suffix candidate but refuses ambiguous suffixes', async (t) => {
+  t.after(async () => { await rm(TMP, { recursive: true, force: true }); });
+  const graph = await fixture();
+  const suffix = buildGraphPrequery(graph, {
+    request: { method: 'GET', url: 'http://127.0.0.1:8080/prod-api/system/user/list' },
+  });
+  assert.equal(suffix.performed, true);
+  assert.equal(suffix.source, 'request');
+  assert.equal(suffix.query.match, 'path-suffix');
+  assert.equal(suffix.confidence, 'medium');
+  assert.match(suffix.summary, /\/system\/user\/list/);
+
+  const ambiguousGraph = assembleGraph([
+    { id: 'http:GET /list', kind: 'endpoint', name: 'GET /list', meta: { http: 'GET', path: '/list' } },
+    { id: 'http:GET /user/list', kind: 'endpoint', name: 'GET /user/list', meta: { http: 'GET', path: '/user/list' } },
+    { id: 'http:GET /system/user/list', kind: 'endpoint', name: 'GET /system/user/list', meta: { http: 'GET', path: '/system/user/list' } },
+  ], [], {});
+  const ambiguous = buildGraphPrequery(ambiguousGraph, {
+    request: { method: 'GET', url: 'http://127.0.0.1:8080/gateway/user/list' },
+  });
+  assert.equal(ambiguous.performed, false);
+  assert.equal(ambiguous.reason, 'no-high-confidence-entry');
+  assert.equal(ambiguous.attempts.find((item) => item.source === 'request')?.count, 2);
+  assert.equal(ambiguous.attempts.find((item) => item.source === 'request')?.selected, null);
+
+  const exact = buildGraphPrequery(ambiguousGraph, {
+    request: { method: 'GET', url: 'http://127.0.0.1:8080/system/user/list' },
+  });
+  assert.equal(exact.performed, true);
+  assert.equal(exact.query.match, 'exact-path');
+  assert.equal(exact.confidence, 'high');
+});

@@ -4,7 +4,7 @@
 | --- | --- |
 | 产品名 | DebugCopilot |
 | 定位 | 本地运行的后端开发辅助软件：内嵌浏览器 + 流量路由控制 + 请求/日志/源码聚合 + AI 诊断 |
-| 文档版本 | v1.54 |
+| 文档版本 | v1.55 |
 | 更新日期 | 2026-12-16 |
 | 仓库路径 | G:\develop\project\OpenDebugCopilot |
 
@@ -79,6 +79,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | --- | --- | --- |
+| v1.55 | 2026-12-16 | 修复入口图谱预查 0 次触发：请求路径带代理前缀时 `findEndpoints` 返回 path-suffix，原过滤直接丢弃；现 exact/proxy/param 正常放行，path-suffix 仅全局唯一候选放行（confidence=medium），多 suffix 不猜，attempts 记录路径/匹配/选中项；新增 1 个回归用例，全量 491 个测试通过。 |
 | v1.54 | 2026-12-16 | 图谱工具输出有序 `readPlan`：`find_entries`/`find_endpoints`/`trace_symbol`/入口预查按 controller→service→mapper→sql 给出 `role/nodeId/file/line/startLine/endLine/signature`，最多 12 条并标记截断；`handler` 与前端 `viaFunctions` 补齐起止行；使用 `nodeId` 避免压缩句柄吞掉计划条目；新增读取计划顺序与压缩保留断言。 |
 | v1.53 | 2026-12-15 | `read_source` 支持按符号读取：`target+method` 或 `Class#method` / `path#method` 返回方法体、签名与精确起止行；重载返回 `ambiguous-method` 候选并支持 `method("list(String)")` 签名消歧；Java/TS/JS/Vue/Go 等花括号扫描屏蔽字符串与注释，支持注解起始行、接口无方法体、Python 缩进；工具描述/引导更新；新增 4 个符号读取用例。 |
 | v1.52 | 2026-12-15 | 修复诊断历史 diff 全量删增：`fixes.mjs` 改用 Myers 最短编辑脚本 + 公共前后缀裁剪，取代 O(N*M) 表格与 200k 全量兜底；统一 search/replace CRLF 为 LF，避免仅换行差异导致整块 diff；新增 800 行单行修改与 CRLF 最小 diff 回归用例。 |
